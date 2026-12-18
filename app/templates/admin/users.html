@@ -1,0 +1,130 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}系统管理{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>系统管理</h1>
+    <p class="page-subtitle">管理账号、角色权限、数据备份与操作审计。</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/admin/backup" class="inline"
+          onsubmit="return confirm('现在执行一次完整备份？');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn" type="submit">{{ icon('database', 15) }}立即备份</button>
+    </form>
+  </div>
+</div>
+
+<nav class="subnav" aria-label="管理功能">
+  <a href="/admin/users" class="active">用户与权限</a>
+  <a href="/admin/audit">审计日志</a>
+</nav>
+
+{% if new_password %}
+<div class="flash ok" role="status">
+  {{ icon('check', 17) }}
+  <span>账号 <strong>{{ new_username }}</strong> 的初始密码：<code class="secret" id="new-password">{{ new_password }}</code>
+    —— 仅显示一次，请安全转交本人。</span>
+  <button type="button" class="btn small" data-copy="#new-password">{{ icon('copy', 13) }}复制密码</button>
+</div>
+{% endif %}
+
+{% if errors %}
+<div class="flash error" role="alert">
+  {{ icon('alert', 17) }}
+  <span>{% for field, message in errors.items() %}<div>{{ field }}：{{ message }}</div>{% endfor %}</span>
+</div>
+{% endif %}
+
+<section class="card">
+  <div class="card-head">
+    <h2>新建用户</h2>
+    <span class="hint">初始密码至少 8 位，且同时包含字母与数字</span>
+  </div>
+  <form method="post" action="/admin/users" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="username">用户名</label>
+      <input id="username" name="username" value="{{ new_username }}" maxlength="32" placeholder="仅小写字母与数字" required>
+      {% if errors.get('username') %}<div class="field-error">{{ errors['username'] }}</div>{% endif %}
+    </div>
+    <div class="field">
+      <label for="display_name">姓名</label>
+      <input id="display_name" name="display_name" required>
+      {% if errors.get('display_name') %}<div class="field-error">{{ errors['display_name'] }}</div>{% endif %}
+    </div>
+    <div class="field">
+      <label for="role">角色</label>
+      <select id="role" name="role">
+        {% for value, label in roles %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field">
+      <label for="password">初始密码</label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required>
+      {% if errors.get('password') %}<div class="field-error">{{ errors['password'] }}</div>{% endif %}
+    </div>
+    <div class="form-actions" style="margin:0;align-self:end;">
+      <button type="submit" class="btn primary">{{ icon('plus', 15) }}创建用户</button>
+    </div>
+  </form>
+</section>
+
+<section class="card flush">
+  <div class="card-head" style="padding:18px 20px 0;margin-bottom:14px;">
+    <h2>用户列表 <span class="count">{{ users|length }} 个账号</span></h2>
+  </div>
+  <div class="table-wrap" style="border:0;border-radius:0;box-shadow:none;">
+    <table class="table">
+      <thead>
+      <tr><th>用户</th><th>角色</th><th>状态</th><th>最近登录</th><th>编辑资料与权限</th><th class="actions-col">账号操作</th></tr>
+      </thead>
+      <tbody>
+      {% for item in users %}
+      <tr>
+        <td>
+          <div class="user-cell">
+            <span class="avatar">{{ item.display_name[0] }}</span>
+            <span><strong>{{ item.display_name }}</strong><small>@{{ item.username }}</small></span>
+          </div>
+        </td>
+        <td><span class="tag role-badge">{{ ROLE_LABELS.get(item.role, item.role) }}</span></td>
+        <td>
+          {% if item.is_active %}<span class="tag tag-win">启用</span>{% else %}<span class="tag">停用</span>{% endif %}
+        </td>
+        <td class="muted nowrap">{{ item.last_login_at|dt or '从未登录' }}</td>
+        <td>
+          <form method="post" action="/admin/users/{{ item.id }}" class="row-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input name="display_name" value="{{ item.display_name }}" class="narrow-2" aria-label="{{ item.username }} 的姓名">
+            <select name="role" aria-label="{{ item.username }} 的角色">
+              {% for value, label in roles %}
+              <option value="{{ value }}" {{ 'selected' if item.role == value else '' }}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            <label class="check-chip"><input type="checkbox" name="reset_password" value="1"> 重置密码</label>
+            <button class="btn small" type="submit">保存</button>
+          </form>
+        </td>
+        <td class="actions-col">
+          <form method="post" action="/admin/users/{{ item.id }}/toggle" class="inline"
+                onsubmit="return {{ 'confirm(\'确认停用该账号？其所有会话将立即失效。\')' if item.is_active else 'true' }};">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="link {{ 'danger' if item.is_active else '' }}" type="submit">{{ '停用账号' if item.is_active else '启用账号' }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><h2>审计日志</h2><p class="hint" style="margin:4px 0 0;">登录、台账、评分、文件和账号操作均留痕，日志只增不删。</p></div>
+    <a class="btn small" href="/admin/audit">查看全部{{ icon('arrow-right', 13) }}</a>
+  </div>
+</section>
+{% endblock %}

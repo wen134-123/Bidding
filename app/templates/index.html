@@ -1,0 +1,114 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}首页{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>工作台</h1>
+    <p class="page-subtitle">跟踪投标决策、评分进展与知识资产处理状态。</p>
+  </div>
+  <div class="actions">
+    {% if can_edit %}<a class="btn primary" href="/bids/new">{{ icon('plus') }}新建台账</a>{% endif %}
+    <a class="btn" href="/search">{{ icon('search') }}检索知识库</a>
+  </div>
+</div>
+
+<section class="stats" aria-label="核心统计">
+  <a class="stat" href="/bids?year={{ stats.year }}">
+    <div class="stat-top"><span class="stat-label">{{ stats.year }} 年投标数</span><span class="stat-icon">{{ icon('book', 16) }}</span></div>
+    <div class="stat-value">{{ stats.total_year }}</div>
+    <div class="stat-note">查看本年度全部台账</div>
+  </a>
+  <a class="stat" href="/bids?year={{ stats.year }}&result=win">
+    <div class="stat-top"><span class="stat-label">{{ stats.year }} 年中标数</span><span class="stat-icon">{{ icon('target', 16) }}</span></div>
+    <div class="stat-value">{{ stats.win_year }}</div>
+    <div class="stat-note">中标项目记录</div>
+  </a>
+  <div class="stat">
+    <div class="stat-top"><span class="stat-label">本年中标率</span><span class="stat-icon">{{ icon('activity', 16) }}</span></div>
+    <div class="stat-value">{{ stats.win_rate|pct if stats.win_rate is not none else '—' }}</div>
+    <div class="stat-note">中标数 / 全部投标记录</div>
+  </div>
+  <a class="stat" href="/files">
+    <div class="stat-top"><span class="stat-label">文件总数</span><span class="stat-icon">{{ icon('files', 16) }}</span></div>
+    <div class="stat-value">{{ stats.files_total }}</div>
+    <div class="stat-note">原始文档与附件</div>
+  </a>
+  <a class="stat" href="/files?processing=1">
+    <div class="stat-top"><span class="stat-label">处理中</span><span class="stat-icon">{{ icon('clock', 16) }}</span></div>
+    <div class="stat-value">{{ stats.processing }}</div>
+    <div class="stat-note">解析、切分与向量化任务</div>
+  </a>
+  <a class="stat" href="/search">
+    <div class="stat-top"><span class="stat-label">可检索片段</span><span class="stat-icon">{{ icon('database', 16) }}</span></div>
+    <div class="stat-value">{{ stats.indexed_chunks }}</div>
+    <div class="stat-note">去重后的写法类内容</div>
+  </a>
+</section>
+
+<section class="quick" aria-label="快捷入口">
+  <span class="quick-label">快捷操作</span>
+  {% if can_edit %}<a class="btn small" href="/bids/import">{{ icon('upload', 14) }}导入台账</a>{% endif %}
+  {% if user.role in ('admin', 'bidder') %}<a class="btn small" href="/scorecards/new">{{ icon('clipboard', 14) }}新建评分卡</a>{% endif %}
+  {% if user.role in ('admin', 'bidder') %}<a class="btn small" href="/files#upload">{{ icon('files', 14) }}上传文件</a>{% endif %}
+  <a class="btn small" href="/bids">{{ icon('book', 14) }}全部台账</a>
+  <a class="btn small" href="/scorecards">{{ icon('target', 14) }}评分卡列表</a>
+</section>
+
+<div class="grid-2">
+  <section class="card dashboard-card">
+    <div class="card-head">
+      <h2>最近台账 <span class="count">最近更新</span></h2>
+      <a class="more" href="/bids">全部台账 {{ icon('arrow-right', 13) }}</a>
+    </div>
+    <div class="table-wrap">
+      <table class="table compact">
+        <thead><tr><th>项目名称</th><th>年份</th><th>结果</th><th class="num">我方报价</th></tr></thead>
+        <tbody>
+        {% for bid in recent_bids %}
+          <tr>
+            <td><a class="project-link" href="/bids/{{ bid.id }}" title="{{ bid.project_name }}">{{ bid.project_name }}</a></td>
+            <td class="nowrap">{{ bid.year }}</td>
+            <td><span class="tag tag-{{ bid.result }}">{{ RESULT_LABELS.get(bid.result, bid.result) }}</span></td>
+            <td class="num amount">{{ bid.our_price|money if bid.our_price is not none else '—' }}</td>
+          </tr>
+        {% else %}
+          <tr><td colspan="4" class="empty-inline">
+            还没有台账记录{% if can_edit %} · <a href="/bids/new">新建第一条</a>{% endif %}
+          </td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card dashboard-card">
+    <div class="card-head">
+      <h2>最近文件 <span class="count">处理状态</span></h2>
+      <a class="more" href="/files">全部文件 {{ icon('arrow-right', 13) }}</a>
+    </div>
+    <div class="table-wrap">
+      <table class="table compact">
+        <thead><tr><th>文件名</th><th>状态</th><th>进度</th></tr></thead>
+        <tbody>
+        {% for job in recent_jobs %}
+          <tr>
+            <td><a class="project-link" href="/files/{{ job.id }}" title="{{ job.original_name }}">{{ job.original_name }}</a></td>
+            <td><span class="tag status-{{ job.status }}">{{ STATUS_LABELS.get(job.status, job.status) }}</span></td>
+            <td class="muted nowrap">
+              {% if job.pages_total %}{{ job.pages_done or 0 }}/{{ job.pages_total }} 页
+              {% elif job.chunks_total %}{{ job.chunks_indexed or 0 }}/{{ job.chunks_total }} 片段
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+        {% else %}
+          <tr><td colspan="3" class="empty-inline">
+            还没有上传文件{% if user.role in ('admin', 'bidder') %} · <a href="/files#upload">去上传</a>{% endif %}
+          </td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

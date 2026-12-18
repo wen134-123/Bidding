@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}评分卡{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>投标评分卡</h1>
+    <p class="page-subtitle">从资质、业绩、人员、方案、客户与报价六个维度评估投标可行性。</p>
+  </div>
+  {% if can_edit %}<div class="actions"><a class="btn primary" href="/scorecards/new">{{ icon('plus') }}新建评分卡</a></div>{% endif %}
+</div>
+
+<div class="table-wrap">
+  <table class="table">
+    <thead>
+    <tr><th>评估项目</th><th>资格判断</th><th class="num">加权总分</th><th>建议</th><th>更新时间</th><th class="actions-col">操作</th></tr>
+    </thead>
+    <tbody>
+    {% for card in items %}
+    <tr>
+      <td style="min-width:280px;"><a class="project-link" href="/scorecards/{{ card.id }}">{{ card.project_name }}</a>
+        {% if card.bid_id %}<span class="cell-sub">已关联台账 #{{ card.bid_id }}</span>{% endif %}</td>
+      <td>
+        {% if card.eligibility_status == 'fail' %}<span class="tag tag-void">不满足</span>
+        {% elif card.eligibility_status == 'pass' %}<span class="tag tag-win">通过</span>
+        {% elif card.eligibility_status %}<span class="tag tag-pending">{{ ELIGIBILITY_LABELS.get(card.eligibility_status, card.eligibility_status) }}</span>
+        {% else %}<span class="muted">未判断</span>{% endif %}
+      </td>
+      <td class="num"><strong style="font-size:15px;font-variant-numeric:tabular-nums;">{{ '%.2f'|format(card.total) if card.total is not none else '—' }}</strong><span class="muted"> / 10</span></td>
+      <td><span class="tag decision-{{ card.decision }}">{{ card.decision }}</span></td>
+      <td class="muted nowrap">{{ card.updated_at|dt }}</td>
+      <td class="actions-col"><a class="icon-button subtle" href="/scorecards/{{ card.id }}" aria-label="查看 {{ card.project_name }}">{{ icon('chevron-right', 16) }}</a></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="empty-inline">
+      <div style="margin-bottom:6px;">还没有评分卡</div>
+      {% if can_edit %}<a href="/scorecards/new">创建第一张评分卡</a>{% endif %}
+    </td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

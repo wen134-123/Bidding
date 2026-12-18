@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}知识检索{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>知识检索</h1>
+    <p class="page-subtitle">在已索引的方案、承诺、流程与证据材料中查找可复用内容。</p>
+  </div>
+</div>
+
+<form class="card search-panel" method="get" action="/search" id="search-form">
+  <div class="search-row">
+    <div class="search-input-wrap">
+      {{ icon('search', 19) }}
+      <input name="q" value="{{ query }}" placeholder="输入业务问题、方案主题或原文关键词" required minlength="2" maxlength="200" class="grow" aria-label="检索关键词" autofocus>
+    </div>
+    <button type="submit" class="btn primary">{{ icon('search', 16) }}检索</button>
+  </div>
+  <div class="search-filters">
+    <div class="filter-group">
+      <span class="filter-group-label">文件类型</span>
+      {% for key, label in doc_type_options.items() %}
+      <label class="check-chip"><input type="checkbox" name="doc_type" value="{{ key }}"
+        {{ 'checked' if key in doc_types else '' }}> {{ label }}</label>
+      {% endfor %}
+    </div>
+    <label class="filter-group">
+      <span class="filter-group-label">年份</span>
+      <select name="year" aria-label="文件上传年份">
+        <option value="">全部年份</option>
+        {% for y in years %}
+        <option value="{{ y }}" {{ 'selected' if year == y else '' }}>{{ y }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="check-chip"><input type="checkbox" name="include_evidence" value="1"
+      {{ 'checked' if include_evidence else '' }}> 包含证据类片段</label>
+    <span class="hint">年份按文件上传时间</span>
+  </div>
+</form>
+
+{% if error %}<div class="flash error" role="alert">{{ icon('alert', 17) }}<span>{{ error }}</span></div>{% endif %}
+
+{% if result.mode == 'keyword' and query and not error %}
+<div class="flash warn" role="status">{{ icon('alert', 17) }}<span>语义检索暂不可用，当前仅显示关键词结果。</span></div>
+{% endif %}
+
+{% if query and not error and result.total is defined %}
+<div class="search-meta">
+  <span>找到 <strong>{{ result.total }}</strong> 条相关片段</span>
+  <span>第 {{ pager.page }} / {{ pager.pages }} 页</span>
+  <span class="search-mode">{{ '关键词 + 语义混合检索' if result.mode == 'hybrid' else '关键词检索' }}</span>
+</div>
+{% endif %}
+
+<div class="results">
+  {% for item in result['items'] %}
+  <article class="card result">
+    <div class="result-title">
+      <span class="file-type-icon">{{ icon('file', 16) }}</span>
+      <a href="/files/{{ item.file_id }}#page={{ item.page_no or '' }}" target="_blank" rel="noopener">{{ item.file_name }}</a>
+      <span class="tag">{{ DOC_TYPES.get(item.doc_type, item.doc_type) }}</span>
+      {% if item.category == 'evidence' %}<span class="tag tag-pending">证据</span>{% endif %}
+    </div>
+    <p class="result-text">{{ item.snippet|safe }}</p>
+    <div class="result-meta">
+      {% if item.heading_path %}<span class="heading" title="{{ item.heading_path }}">{{ icon('layers', 12) }}{{ item.heading_path }}</span>{% endif %}
+      {% if item.page_no %}<a class="page-link" href="/files/{{ item.file_id }}#page={{ item.page_no }}" target="_blank" rel="noopener">第 {{ item.page_no }} 页{{ icon('external', 10) }}</a>{% endif %}
+      <span class="relevance" title="混合检索融合排序分">相似度 {{ '%.4f'|format(item.score) }}</span>
+      {% if item.dup_files %}<span>另见于 {{ item.dup_files }} 份文件</span>{% endif %}
+    </div>
+  </article>
+  {% else %}
+    {% if query and not error %}
+    <div class="card empty-search">
+      <div class="empty-icon">{{ icon('search', 24) }}</div>
+      <h2>未找到相关内容</h2>
+      <p>可缩短关键词、减少文件类型限制，或确认文件已完成索引。</p>
+      <div class="example-queries">
+        <button type="button" class="example-query" data-example="驻场人员排班">驻场人员排班</button>
+        <button type="button" class="example-query" data-example="服务响应时间">服务响应时间</button>
+        <button type="button" class="example-query" data-example="质量复核">质量复核</button>
+      </div>
+    </div>
+    {% elif not query %}
+    <div class="card empty-search">
+      <div class="empty-icon">{{ icon('book', 24) }}</div>
+      <h2>从一个业务问题开始</h2>
+      <p>检索方案表述、服务承诺、人员配置与证据材料。</p>
+      <div class="example-queries">
+        <button type="button" class="example-query" data-example="驻场人员排班">驻场人员排班</button>
+        <button type="button" class="example-query" data-example="服务响应时间">服务响应时间</button>
+        <button type="button" class="example-query" data-example="质量复核">质量复核</button>
+      </div>
+    </div>
+    {% endif %}
+  {% endfor %}
+</div>
+
+{% if pager.pages > 1 and query and not error %}
+<div class="pager">
+  <span class="pager-info">每页 {{ pager.page_size }} 条</span>
+  {% set base = '/search?' + (querystring + '&' if querystring else '') %}
+  {% if pager.has_prev %}<a class="btn small" href="{{ base }}page={{ pager.page - 1 }}">{{ icon('arrow-left', 13) }}上一页</a>{% endif %}
+  <span class="muted">第 {{ pager.page }} / {{ pager.pages }} 页</span>
+  {% if pager.has_next %}<a class="btn small" href="{{ base }}page={{ pager.page + 1 }}">下一页{{ icon('arrow-right', 13) }}</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

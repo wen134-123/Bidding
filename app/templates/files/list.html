@@ -1,0 +1,347 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}文件库{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>文件库</h1>
+    <p class="page-subtitle">上传招标文件、投标文件与证明材料，跟踪解析、分类和索引进度。</p>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/search">{{ icon('search') }}检索文件内容</a>
+    {% if can_edit %}<a class="btn primary" href="#upload">{{ icon('upload') }}上传文件</a>{% endif %}
+  </div>
+</div>
+
+{% if can_edit %}
+<section class="card upload-card" id="upload">
+  <form id="upload-form">
+    <input type="hidden" id="csrf-token" value="{{ csrf_token }}">
+    <div class="upload-layout">
+      <label class="dropzone" id="dropzone" for="upload-files">
+        <input id="upload-files" type="file" multiple accept=".pdf,.docx,.doc,.xls,.xlsx,.png,.jpg,.jpeg">
+        <span class="dropzone-icon">{{ icon('upload', 20) }}</span>
+        <span>
+          <span class="dropzone-title">选择或拖入文件，可一次选择多个</span>
+          <span class="dropzone-hint">pdf / docx / doc / xls / xlsx / png / jpg / jpeg，单文件不超过 {{ max_upload_mb }}MB</span>
+        </span>
+      </label>
+      <div class="field">
+        <label for="doc-type">文件类型</label>
+        <select id="doc-type" name="doc_type">
+          {% for key, label in DOC_TYPES.items() %}
+          <option value="{{ key }}">{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <button type="submit" class="btn primary" id="upload-button">{{ icon('upload', 15) }}开始上传</button>
+    </div>
+    <ul class="selected-files" id="selected-files" hidden></ul>
+    <div class="hint" id="upload-status" role="status" style="margin-top:9px;"></div>
+  </form>
+</section>
+{% endif %}
+
+<form class="filterbar" method="get" action="/files" id="file-filters">
+  <label>处理状态
+    <select name="status" data-auto-submit>
+      <option value="">全部状态</option>
+      <option value="processing" {{ 'selected' if filters.processing else '' }}>处理中</option>
+      {% for key, label in STATUS_LABELS.items() %}
+      <option value="{{ key }}" {{ 'selected' if filters.status == key and not filters.processing else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>文件类型
+    <select name="doc_type" data-auto-submit>
+      <option value="">全部类型</option>
+      {% for key, label in DOC_TYPES.items() %}
+      <option value="{{ key }}" {{ 'selected' if filters.doc_type == key else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="filter-search">文件名
+    <input name="q" value="{{ filters.q }}" placeholder="搜索原始文件名" aria-label="搜索原始文件名">
+  </label>
+  <div class="filter-actions">
+    <button class="btn primary" type="submit">{{ icon('search', 15) }}筛选</button>
+    <a class="btn ghost" href="/files">重置</a>
+  </div>
+</form>
+
+<div class="table-wrap">
+  <table class="table" id="file-table">
+    <thead>
+    <tr>
+      <th>文件</th><th>类型</th><th class="num">大小</th><th>状态</th><th style="min-width:140px;">处理进度</th>
+      <th>片段统计</th><th>上传人</th><th>上传时间</th><th class="actions-col">操作</th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for file in items %}
+    {% set non_terminal = file.status in ('uploaded', 'queued', 'parsing', 'chunking', 'embedding') %}
+    <tr data-id="{{ file.id }}" data-status="{{ file.status }}" data-pending="{{ '1' if non_terminal else '0' }}">
+      <td>
+        <div class="file-name-cell">
+          <span class="file-type-icon">{{ icon('file', 16) }}</span>
+          <span class="name"><a href="/files/{{ file.id }}" title="{{ file.original_name }}">{{ file.original_name }}</a></span>
+        </div>
+      </td>
+      <td class="nowrap">{{ DOC_TYPES.get(file.doc_type, file.doc_type) }}</td>
+      <td class="num muted nowrap">{{ file.size_bytes|filesize }}</td>
+      <td>
+        <span class="tag status-{{ file.status }}" {% if file.error_msg %}title="{{ file.error_msg }}"{% endif %}>
+          {{ STATUS_LABELS.get(file.status, file.status) }}
+        </span>
+        {% if file.error_msg %}<span class="cell-sub error-text" title="{{ file.error_msg }}">查看失败原因</span>{% endif %}
+      </td>
+      <td class="progress-cell">
+        {% set percent = 0 %}
+        {% if file.pages_total %}{% set percent = (file.pages_done or 0) / file.pages_total * 100 %}
+        {% elif file.chunks_total %}{% set percent = (file.chunks_indexed or 0) / file.chunks_total * 100 %}{% endif %}
+        <div class="progress-label">
+          <span class="progress-text">
+            {% if file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
+            {% elif file.chunks_total %}索引 {{ file.chunks_indexed or 0 }}/{{ file.chunks_total }} 片段
+            {% elif file.status == 'indexed' %}处理完成
+            {% elif non_terminal %}等待处理
+            {% else %}—{% endif %}
+          </span>
+          <span class="progress-percent">{{ '%.0f'|format(percent) ~ '%' if file.pages_total or file.chunks_total else '' }}</span>
+        </div>
+        <div class="progress-track"><div class="progress-bar {{ 'done' if file.status == 'indexed' else ('failed' if file.status == 'failed' else ('indeterminate' if non_terminal and not file.pages_total and not file.chunks_total else '')) }}" style="width: {{ 100 if file.status == 'indexed' and not file.pages_total and not file.chunks_total else percent }}%;"></div></div>
+      </td>
+      <td>
+        <div class="count-stack">
+          <span>索引 <strong class="count-indexed">{{ file.chunks_indexed or 0 }}</strong></span>
+          <span>证据 <strong class="count-evidence">{{ file.chunks_evidence or 0 }}</strong></span>
+          <span>重复 <strong class="count-duplicate">{{ file.chunks_duplicate or 0 }}</strong></span>
+        </div>
+      </td>
+      <td class="nowrap">{{ file.uploaded_by_name or '—' }}</td>
+      <td class="muted nowrap">{{ file.created_at|dt }}</td>
+      <td class="actions-col">
+        <div class="row-actions">
+          <a class="icon-button subtle" href="/files/{{ file.id }}" title="查看详情" aria-label="查看 {{ file.original_name }}">{{ icon('chevron-right', 16) }}</a>
+          {% if can_edit and file.can_reprocess %}
+          <form method="post" action="/files/{{ file.id }}/reprocess" class="inline"
+                onsubmit="return confirm('重新处理会删除已有片段与向量，确认继续？');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="link reprocess-button" type="submit"
+              {% if file.status not in ('uploaded', 'queued', 'parsing', 'chunking', 'embedding', 'failed') %}disabled{% endif %}>
+              重处理
+            </button>
+          </form>
+          {% endif %}
+          {% if can_edit and file.can_delete %}
+          <form method="post" action="/files/{{ file.id }}/delete" class="inline"
+                onsubmit="return confirm('确认删除该文件？片段与向量会一起删除。');">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="link danger" type="submit">删除</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
+    </tr>
+    {% else %}
+    <tr><td colspan="9" class="empty-inline">
+      <div style="margin-bottom:6px;">没有符合条件的文件</div>
+      {% if filters.q or filters.status or filters.doc_type or filters.processing %}<a href="/files">清空筛选条件</a>
+      {% elif can_edit %}<a href="#upload">上传第一份文件</a>{% endif %}
+    </td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<script>
+(function () {
+  var csrfInput = document.getElementById('csrf-token');
+  var csrf = csrfInput ? csrfInput.value : '';
+  var form = document.getElementById('upload-form');
+  var input = document.getElementById('upload-files');
+  var dropzone = document.getElementById('dropzone');
+  var selectedList = document.getElementById('selected-files');
+  var statusLine = document.getElementById('upload-status');
+  var uploadButton = document.getElementById('upload-button');
+  var selectedFiles = [];
+  var allowed = /\.(pdf|docx|doc|xls|xlsx|png|jpg|jpeg)$/i;
+  var maxBytes = {{ max_upload_mb }} * 1024 * 1024;
+
+  function formatSize(bytes) {
+    if (bytes < 1024 * 1024) { return Math.max(1, Math.round(bytes / 1024)) + ' KB'; }
+    return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+  }
+
+  function renderSelected() {
+    if (!selectedList) { return; }
+    selectedList.hidden = selectedFiles.length === 0;
+    selectedList.innerHTML = '';
+    selectedFiles.forEach(function (file, index) {
+      var li = document.createElement('li');
+      var name = document.createElement('span');
+      name.className = 'file-name';
+      name.textContent = file.name;
+      var size = document.createElement('span');
+      size.className = 'file-size';
+      size.textContent = formatSize(file.size);
+      var state = document.createElement('span');
+      state.className = 'file-state';
+      state.id = 'selected-state-' + index;
+      li.appendChild(name);
+      li.appendChild(size);
+      li.appendChild(state);
+      selectedList.appendChild(li);
+    });
+  }
+
+  if (input) {
+    input.addEventListener('change', function () {
+      selectedFiles = Array.prototype.slice.call(input.files);
+      statusLine.textContent = '';
+      renderSelected();
+    });
+  }
+  if (dropzone) {
+    ['dragenter', 'dragover'].forEach(function (eventName) {
+      dropzone.addEventListener(eventName, function (event) {
+        event.preventDefault();
+        dropzone.classList.add('dragging');
+      });
+    });
+    ['dragleave', 'drop'].forEach(function (eventName) {
+      dropzone.addEventListener(eventName, function (event) {
+        event.preventDefault();
+        dropzone.classList.remove('dragging');
+      });
+    });
+    dropzone.addEventListener('drop', function (event) {
+      selectedFiles = Array.prototype.slice.call(event.dataTransfer.files || []);
+      statusLine.textContent = '';
+      renderSelected();
+    });
+  }
+
+  function uploadOne(file, docType, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var data = new FormData();
+      data.append('file', file);
+      data.append('doc_type', docType);
+      data.append('csrf_token', csrf);
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/files');
+      xhr.setRequestHeader('X-CSRF-Token', csrf);
+      xhr.upload.addEventListener('progress', function (event) {
+        if (event.lengthComputable) { onProgress(Math.round(event.loaded / event.total * 100)); }
+      });
+      xhr.addEventListener('load', function () {
+        var body = {};
+        try { body = JSON.parse(xhr.responseText); } catch (err) { /* ignore */ }
+        if (xhr.status >= 200 && xhr.status < 300) { resolve(body); return; }
+        var code = body.error && body.error.code;
+        if (xhr.status === 413) { code = '文件超过大小上限'; }
+        if (xhr.status === 415) { code = '扩展名不支持'; }
+        reject(new Error(code || ('HTTP ' + xhr.status)));
+      });
+      xhr.addEventListener('error', function () { reject(new Error('网络请求失败')); });
+      xhr.send(data);
+    });
+  }
+
+  if (form) {
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (!selectedFiles.length) { statusLine.textContent = '请先选择文件'; return; }
+      for (var i = 0; i < selectedFiles.length; i += 1) {
+        var file = selectedFiles[i];
+        if (!allowed.test(file.name)) { statusLine.textContent = file.name + ' 扩展名不支持'; return; }
+        if (file.size > maxBytes) { statusLine.textContent = file.name + ' 超过 ' + {{ max_upload_mb }} + 'MB 上限'; return; }
+      }
+      var docType = document.getElementById('doc-type').value;
+      uploadButton.disabled = true;
+      uploadButton.classList.add('loading');
+      var uploaded = 0;
+      for (var index = 0; index < selectedFiles.length; index += 1) {
+        var state = document.getElementById('selected-state-' + index);
+        if (state) { state.textContent = '上传中 0%'; state.classList.remove('error'); }
+        statusLine.textContent = '正在上传 ' + (index + 1) + ' / ' + selectedFiles.length;
+        try {
+          await uploadOne(selectedFiles[index], docType, function (percent) {
+            if (state) { state.textContent = '上传中 ' + percent + '%'; }
+          });
+          if (state) { state.textContent = '已上传，等待处理'; }
+          uploaded += 1;
+        } catch (err) {
+          if (state) { state.textContent = '上传失败：' + err.message; state.classList.add('error'); }
+          statusLine.textContent = '已上传 ' + uploaded + ' 个，后续文件未上传。';
+          uploadButton.disabled = false;
+          uploadButton.classList.remove('loading');
+          return;
+        }
+      }
+      statusLine.textContent = '已上传 ' + uploaded + ' 个文件，正在刷新处理状态…';
+      window.setTimeout(function () { window.location.reload(); }, 700);
+    });
+  }
+
+  var STATUS = {
+    uploaded: '待处理', queued: '排队中', parsing: '解析中', chunking: '切分中',
+    embedding: '向量化中', indexed: '已索引', needs_ocr: '待识别', failed: '失败'
+  };
+  var NON_TERMINAL = ['uploaded', 'queued', 'parsing', 'chunking', 'embedding'];
+  var rows = Array.prototype.slice.call(document.querySelectorAll('#file-table tr[data-id][data-pending="1"]'));
+  if (!rows.length) { return; }
+  var ids = rows.map(function (row) { return row.dataset.id; }).join(',');
+  var timer = setInterval(refresh, 2000);
+
+  function progress(item) {
+    if (item.pages_total) {
+      return { text: '解析 ' + (item.pages_done || 0) + '/' + item.pages_total + ' 页', percent: item.pages_done / item.pages_total * 100 };
+    }
+    if (item.chunks_total) {
+      return { text: '索引 ' + (item.chunks_indexed || 0) + '/' + item.chunks_total + ' 片段', percent: item.chunks_indexed / item.chunks_total * 100 };
+    }
+    if (item.status === 'indexed') { return { text: '处理完成', percent: 100 }; }
+    if (NON_TERMINAL.indexOf(item.status) >= 0) { return { text: '等待处理', percent: 0 }; }
+    return { text: '—', percent: 0 };
+  }
+
+  async function refresh() {
+    try {
+      var resp = await fetch('/api/files?ids=' + ids, { headers: { 'Accept': 'application/json' } });
+      if (!resp.ok) { clearInterval(timer); return; }
+      var body = await resp.json();
+      var stillPending = 0;
+      body.items.forEach(function (item) {
+        var row = document.querySelector('#file-table tr[data-id="' + item.id + '"]');
+        if (!row) { return; }
+        var pending = NON_TERMINAL.indexOf(item.status) >= 0;
+        row.dataset.pending = pending ? '1' : '0';
+        row.dataset.status = item.status;
+        if (pending) { stillPending += 1; }
+        var tag = row.querySelector('.tag');
+        tag.textContent = STATUS[item.status] || item.status;
+        tag.className = 'tag status-' + item.status;
+        if (item.error_msg) { tag.title = item.error_msg; }
+        var p = progress(item);
+        var progressText = row.querySelector('.progress-text');
+        var progressPercent = row.querySelector('.progress-percent');
+        var bar = row.querySelector('.progress-bar');
+        progressText.textContent = p.text;
+        progressPercent.textContent = (item.pages_total || item.chunks_total) ? Math.round(p.percent) + '%' : '';
+        bar.style.width = p.percent + '%';
+        bar.className = 'progress-bar' + (item.status === 'indexed' ? ' done' : item.status === 'failed' ? ' failed' : pending && !item.pages_total && !item.chunks_total ? ' indeterminate' : '');
+        row.querySelector('.count-indexed').textContent = item.chunks_indexed || 0;
+        row.querySelector('.count-evidence').textContent = item.chunks_evidence || 0;
+        row.querySelector('.count-duplicate').textContent = item.chunks_duplicate || 0;
+        var reprocess = row.querySelector('.reprocess-button');
+        if (reprocess) { reprocess.disabled = !(pending || item.status === 'failed'); }
+      });
+      if (!stillPending) { clearInterval(timer); }
+    } catch (err) {
+      clearInterval(timer);
+    }
+  }
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,308 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}{{ '新建台账' if is_new else bid.project_name }}{% endblock %}
+
+{% macro text_field(name, label, value, required=False, hint='', type='text', list_id=None, wide=False, inputmode=None, placeholder='') %}
+<div class="field {{ 'wide' if wide else '' }} {{ 'has-error' if errors.get(name) else '' }}">
+  <label for="{{ name }}">{{ label }}{% if required %}<span class="req">*</span>{% endif %}</label>
+  <input id="{{ name }}" name="{{ name }}" type="{{ type }}"
+         value="{{ value if value is not none else '' }}"
+         placeholder="{{ placeholder }}"
+         {% if required %}required{% endif %}
+         {% if type == 'number' %}step="any" inputmode="decimal"{% endif %}
+         {% if inputmode %}inputmode="{{ inputmode }}"{% endif %}
+         {% if list_id %}list="{{ list_id }}"{% endif %}
+         {% if not can_edit %}disabled{% endif %}>
+  {% if hint and not errors.get(name) %}<div class="hint">{{ hint }}</div>{% endif %}
+  {% if errors.get(name) %}<div class="field-error">{{ errors[name] }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{% macro textarea(name, label, value, hint='') %}
+<div class="field wide {{ 'has-error' if errors.get(name) else '' }}">
+  <label for="{{ name }}">{{ label }}</label>
+  <textarea id="{{ name }}" name="{{ name }}" rows="3" {% if not can_edit %}disabled{% endif %}>{{ value or '' }}</textarea>
+  {% if hint and not errors.get(name) %}<div class="hint">{{ hint }}</div>{% endif %}
+  {% if errors.get(name) %}<div class="field-error">{{ errors[name] }}</div>{% endif %}
+</div>
+{% endmacro %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ '新建投标台账' if is_new else bid.project_name }}</h1>
+    {% if not is_new %}<p class="page-subtitle">投标决策记录与复盘</p>{% endif %}
+  </div>
+  <div class="actions">
+    <a class="btn" href="{{ '/bids' if is_new else '/bids/' ~ bid.id }}#">{{ icon('arrow-left') }}返回</a>
+    {% if can_edit %}<button type="submit" form="bid-form" class="btn primary">{{ icon('check') }}保存台账</button>{% endif %}
+  </div>
+</div>
+
+{% if not is_new %}
+<div class="meta">
+  <span>最后更新 {{ bid.updated_at|dt or '—' }}</span>
+  {% if updated_by_name %}<span class="dot-separator">·</span><span>{{ updated_by_name }}</span>{% endif %}
+  {% if bid.notice_url %}<span class="dot-separator">·</span><a href="{{ bid.notice_url }}" target="_blank" rel="noreferrer">查看公示{{ icon('external', 11) }}</a>{% endif %}
+</div>
+{% endif %}
+
+{% if not can_edit %}
+<div class="readonly-banner">{{ icon('shield', 15) }}当前为只读模式，可查看全部信息与下载关联文件。</div>
+{% endif %}
+{% if errors %}
+<div class="flash error" role="alert">{{ icon('alert', 17) }}<span>部分字段需要检查，请根据字段下方提示修正后再保存。</span></div>
+{% endif %}
+
+<nav class="section-nav" aria-label="台账分组导航">
+  <a href="#section-basic">基本信息</a>
+  <a href="#section-requirements">规模与要求</a>
+  <a href="#section-pricing">报价与得分</a>
+  <a href="#section-result">结果与复盘</a>
+  <a href="#section-files">关联文件</a>
+</nav>
+
+<form method="post" action="{{ '/bids/new' if is_new else '/bids/' ~ bid.id }}" id="bid-form"
+      class="bid-form" data-unsaved data-shortcut-save>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <section class="card form-section" id="section-basic">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">1</span><h2>基本信息</h2></div>
+      <span class="section-description">项目识别与公告时间</span>
+    </div>
+    <div class="form-grid">
+      {{ text_field('project_name', '项目名称', bid.get('project_name'), required=True, wide=True) }}
+      {{ text_field('year', '招标年份', bid.get('year'), required=True, type='number', hint='如 2026') }}
+      {{ text_field('industry', '行业', bid.get('industry'), hint='如：烟草、银行') }}
+      {{ text_field('region', '地区', bid.get('region')) }}
+      {{ text_field('purchaser', '采购人', bid.get('purchaser')) }}
+      <div class="field {{ 'has-error' if errors.get('procurement_method') }}">
+        <label for="procurement_method">采购方式</label>
+        <select id="procurement_method" name="procurement_method" {% if not can_edit %}disabled{% endif %}>
+          <option value="">未填写</option>
+          {% for method in PROCUREMENT_METHODS %}
+          <option value="{{ method }}" {{ 'selected' if bid.get('procurement_method') == method else '' }}>{{ method }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.get('procurement_method') %}<div class="field-error">{{ errors['procurement_method'] }}</div>{% endif %}
+      </div>
+      {{ text_field('notice_date', '公告日期', bid.get('notice_date'), hint='YYYY-MM-DD 或 YYYY-MM') }}
+      {{ text_field('deadline_date', '投标截止日期', bid.get('deadline_date'), hint='YYYY-MM-DD 或 YYYY-MM') }}
+    </div>
+  </section>
+
+  <section class="card form-section" id="section-requirements">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">2</span><h2>规模与要求</h2></div>
+      <span class="section-description">预算、服务范围与评分要点</span>
+    </div>
+    <div class="form-grid">
+      {{ text_field('budget_amount', '预算金额（元）', bid.get('budget_amount'), type='number') }}
+      {{ text_field('control_price', '控制价（元）', bid.get('control_price'), type='number') }}
+      {{ text_field('service_period', '服务周期', bid.get('service_period')) }}
+      {{ textarea('service_summary', '服务内容摘要', bid.get('service_summary')) }}
+      {{ textarea('price_formula', '价格分公式', bid.get('price_formula')) }}
+      {{ textarea('scoring_summary', '评分办法摘要', bid.get('scoring_summary')) }}
+      {{ textarea('qualification_summary', '资格要求摘要', bid.get('qualification_summary')) }}
+    </div>
+  </section>
+
+  <section class="card form-section" id="section-pricing">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">3</span><h2>报价与得分</h2></div>
+      <span class="section-description">我方报价、对手报价与评分结果</span>
+    </div>
+    <div class="form-grid">
+      {{ text_field('our_price', '我方报价（元）', bid.get('our_price'), type='number', hint='无固定金额时可留空，但须填写报价说明') }}
+      {{ text_field('win_price', '中标价（元）', bid.get('win_price'), type='number') }}
+      <div class="field">
+        <label>报价相对中标价偏差</label>
+        <div id="deviation" class="deviation">—</div>
+        <div class="hint">（我方报价 − 中标价）/ 中标价</div>
+      </div>
+      {{ textarea('price_note', '报价说明', bid.get('price_note'), hint='我方报价为空时必填') }}
+      {{ text_field('tech_score', '技术分', bid.get('tech_score'), type='number') }}
+      {{ text_field('business_score', '商务分', bid.get('business_score'), type='number') }}
+      {{ text_field('price_score', '价格分', bid.get('price_score'), type='number') }}
+      {{ text_field('total_score', '总分', bid.get('total_score'), type='number') }}
+      {{ text_field('rank', '排名', bid.get('rank'), type='number') }}
+    </div>
+
+    <div class="card-head" style="margin-top:24px;margin-bottom:10px;">
+      <h3 style="margin:0;">对手报价</h3>
+      {% if can_edit %}<button type="button" class="btn small" id="add-competitor">{{ icon('plus', 13) }}增加对手</button>{% endif %}
+    </div>
+    <div class="table-wrap">
+      <table class="table compact competitor-table" id="competitor-table" style="min-width:620px;">
+        <thead><tr><th class="center" style="width:48px;">#</th><th>对手名称</th><th class="num">报价（元）</th><th class="num">得分</th>{% if can_edit %}<th style="width:44px;"></th>{% endif %}</tr></thead>
+        <tbody>
+        {% for comp in competitors %}
+        <tr data-competitor-row>
+          <td class="center muted competitor-index">{{ loop.index }}</td>
+          <td><input data-field="name" name="comp_name_{{ loop.index }}" value="{{ comp.name or '' }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 个对手名称"></td>
+          <td><input data-field="price" name="comp_price_{{ loop.index }}" type="number" step="any" value="{{ comp.price if comp.price is not none else '' }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 个对手报价"></td>
+          <td><input data-field="score" name="comp_score_{{ loop.index }}" type="number" step="any" value="{{ comp.score if comp.score is not none else '' }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 个对手得分"></td>
+          {% if can_edit %}<td><button type="button" class="icon-button subtle row-remove" title="删除该行" aria-label="删除第 {{ loop.index }} 个对手">{{ icon('trash', 14) }}</button></td>{% endif %}
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if errors.get('competitors') %}<div class="field-error" style="margin-top:8px;">{{ errors['competitors'] }}</div>{% endif %}
+  </section>
+
+  <section class="card form-section" id="section-result">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">4</span><h2>结果与复盘</h2></div>
+      <span class="section-description">结果、成本与改进结论</span>
+    </div>
+    <div class="form-grid">
+      <div class="field {{ 'has-error' if errors.get('result') }}">
+        <label for="result">是否中标<span class="req">*</span></label>
+        <select id="result" name="result" required {% if not can_edit %}disabled{% endif %}>
+          <option value="">请选择</option>
+          {% for key, label in RESULT_LABELS.items() %}
+          <option value="{{ key }}" {{ 'selected' if bid.get('result') == key else '' }}>{{ label }}</option>
+          {% endfor %}
+        </select>
+        {% if errors.get('result') %}<div class="field-error">{{ errors['result'] }}</div>{% endif %}
+      </div>
+      {{ text_field('actual_cost', '实际成本（元）', bid.get('actual_cost'), type='number') }}
+      {{ text_field('gross_profit', '最终毛利（元）', bid.get('gross_profit'), type='number') }}
+      {{ textarea('lose_reason', '未中标原因', bid.get('lose_reason')) }}
+      {{ textarea('disqualify_reason', '废标或扣分原因', bid.get('disqualify_reason')) }}
+      {{ textarea('customer_feedback', '客户反馈', bid.get('customer_feedback')) }}
+      {{ textarea('review_note', '复盘结论', bid.get('review_note')) }}
+    </div>
+  </section>
+
+  <section class="card form-section" id="section-files">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">5</span><h2>关联文件与来源</h2></div>
+      <a class="more hint" href="/files" target="_blank">管理已上传文件{{ icon('external', 11) }}</a>
+    </div>
+    <datalist id="file-options">
+      {% for f in files %}
+      <option value="{{ f.original_name }}">{{ DOC_TYPES.get(f.doc_type, f.doc_type) }}</option>
+      {% endfor %}
+    </datalist>
+    <div class="form-grid">
+      {{ text_field('tender_file_path', '招标文件', bid.get('tender_file_path'), list_id='file-options') }}
+      {{ text_field('bid_file_path', '投标文件', bid.get('bid_file_path'), list_id='file-options') }}
+      {{ text_field('clarification_file_path', '澄清文件', bid.get('clarification_file_path'), list_id='file-options') }}
+      {{ text_field('contract_file_path', '合同与验收材料', bid.get('contract_file_path'), list_id='file-options') }}
+      {{ text_field('notice_url', '公示链接', bid.get('notice_url'), inputmode='url', placeholder='例如：www.example.com/notice', hint='可直接粘贴域名，保存时自动补全 https://') }}
+      <div class="field {{ 'has-error' if errors.get('data_source') }}">
+        <label for="data_source">数据来源</label>
+        <select id="data_source" name="data_source" {% if not can_edit %}disabled{% endif %}>
+          <option value="internal" {{ 'selected' if bid.get('data_source') != 'public' else '' }}>公司记录</option>
+          <option value="public" {{ 'selected' if bid.get('data_source') == 'public' else '' }}>公开公告</option>
+        </select>
+        {% if errors.get('data_source') %}<div class="field-error">{{ errors['data_source'] }}</div>{% endif %}
+      </div>
+    </div>
+  </section>
+
+  {% if can_edit %}
+  <div class="form-actions save-bar">
+    <span class="save-hint" id="save-status">{{ icon('check', 14) }}填写完成后保存</span>
+    <a class="btn" href="/bids">取消</a>
+    <button type="submit" class="btn primary">{{ icon('check') }}保存台账</button>
+  </div>
+  {% endif %}
+</form>
+
+{% if not is_new and user.role == 'admin' %}
+<div class="danger-zone">
+  <div><strong>删除这条台账</strong><div class="hint">对手报价子表会一并删除，操作不可恢复。</div></div>
+  <form method="post" action="/bids/{{ bid.id }}/delete" class="inline"
+        onsubmit="return confirm('确认删除这条台账？对手记录会一起删除，操作不可恢复。');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="btn danger">{{ icon('trash', 14) }}删除台账</button>
+  </form>
+</div>
+{% endif %}
+
+<script>
+(function () {
+  var form = document.getElementById('bid-form');
+  var ourInput = document.getElementById('our_price');
+  var winInput = document.getElementById('win_price');
+  var out = document.getElementById('deviation');
+  function updateDeviation() {
+    var our = parseFloat(ourInput && ourInput.value);
+    var win = parseFloat(winInput && winInput.value);
+    if (!isNaN(our) && !isNaN(win) && win > 0) {
+      var value = (our - win) / win * 100;
+      out.textContent = (value > 0 ? '+' : '') + value.toFixed(1) + '%';
+      out.className = 'deviation ' + (value < 0 ? 'text-success' : value > 0 ? 'text-danger' : '');
+    } else {
+      out.textContent = '—';
+      out.className = 'deviation';
+    }
+  }
+  if (ourInput && winInput) {
+    ourInput.addEventListener('input', updateDeviation);
+    winInput.addEventListener('input', updateDeviation);
+    updateDeviation();
+  }
+
+  var tbody = document.querySelector('#competitor-table tbody');
+  function renumberCompetitors() {
+    if (!tbody) { return; }
+    tbody.querySelectorAll('tr[data-competitor-row]').forEach(function (row, index) {
+      var order = index + 1;
+      row.querySelector('.competitor-index').textContent = order;
+      row.querySelectorAll('input[data-field]').forEach(function (input) {
+        input.name = 'comp_' + input.dataset.field + '_' + order;
+        input.setAttribute('aria-label', '第 ' + order + ' 个对手');
+      });
+      var remove = row.querySelector('.row-remove');
+      if (remove) { remove.setAttribute('aria-label', '删除第 ' + order + ' 个对手'); }
+    });
+  }
+  var addBtn = document.getElementById('add-competitor');
+  if (addBtn && tbody) {
+    function newCompetitorRow() {
+      var row = document.createElement('tr');
+      row.dataset.competitorRow = '1';
+      row.innerHTML = '<td class="center muted competitor-index"></td>' +
+        '<td><input data-field="name"></td>' +
+        '<td><input data-field="price" type="number" step="any"></td>' +
+        '<td><input data-field="score" type="number" step="any"></td>' +
+        '<td><button type="button" class="icon-button subtle row-remove" title="删除该行">' +
+        '<svg class="icon" width="14" height="14" aria-hidden="true"><use href="#icon-trash"></use></svg></button></td>';
+      return row;
+    }
+    addBtn.addEventListener('click', function () {
+      var rows = tbody.querySelectorAll('tr[data-competitor-row]');
+      var row = rows.length ? rows[rows.length - 1].cloneNode(true) : newCompetitorRow();
+      row.querySelectorAll('input').forEach(function (input) { input.value = ''; });
+      tbody.appendChild(row);
+      renumberCompetitors();
+      row.querySelector('input[data-field="name"]').focus();
+    });
+    tbody.addEventListener('click', function (event) {
+      var button = event.target.closest('.row-remove');
+      if (!button) { return; }
+      button.closest('tr[data-competitor-row]').remove();
+      renumberCompetitors();
+    });
+  }
+
+  if (form) {
+    var status = document.getElementById('save-status');
+    form.addEventListener('input', function () {
+      if (status) { status.innerHTML = '有尚未保存的修改'; }
+    });
+    form.addEventListener('submit', function () {
+      if (status) { status.textContent = '正在保存…'; }
+      form.querySelectorAll('button[type="submit"]').forEach(function (button) {
+        button.classList.add('loading');
+      });
+    });
+  }
+})();
+</script>
+{% endblock %}

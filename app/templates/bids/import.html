@@ -1,0 +1,107 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}导入台账{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div><h1>导入台账 Excel</h1><p class="page-subtitle">先预检新增、更新与异常行，确认后再写入台账。</p></div>
+  <div class="actions"><a class="btn" href="/bids">{{ icon('arrow-left') }}返回列表</a></div>
+</div>
+
+<div class="import-steps">
+  <div class="import-step {{ 'active' if not result else '' }}">1. 上传并预检</div>
+  <div class="import-step {{ 'active' if preview else '' }}">2. 确认导入</div>
+  <div class="import-step {{ 'active' if result else '' }}">3. 完成</div>
+</div>
+
+{% if error %}
+<div class="flash error">{{ error }}</div>
+{% endif %}
+
+{% if result %}
+<section class="card">
+  <div class="card-head"><h2>导入完成</h2><a class="btn small primary" href="/bids">查看台账{{ icon('arrow-right', 13) }}</a></div>
+  <table class="table compact">
+    <tr><th>新增</th><td class="num">{{ result.inserted }}</td></tr>
+    <tr><th>更新</th><td class="num">{{ result.updated }}</td></tr>
+    <tr><th>跳过</th><td class="num">{{ result.skipped }}</td></tr>
+    <tr><th>失败</th><td class="num">{{ result.failed }}</td></tr>
+  </table>
+  {% if failures %}
+  <h3>失败行</h3>
+  <table class="table compact">
+    <thead><tr><th class="num">行号</th><th>原因</th></tr></thead>
+    <tbody>
+    {% for f in failures %}
+      <tr><td class="num">{{ f.row }}</td><td>{{ f.reason }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if error_token %}
+  <p><a class="btn small" href="/bids/import/errors/{{ error_token }}.csv">下载失败行 CSV</a></p>
+  {% endif %}
+  {% endif %}
+  <p><a class="btn" href="/bids">查看台账列表</a></p>
+</section>
+
+{% elif preview %}
+<section class="card">
+  <div class="card-head"><h2>导入预览</h2><span class="tag">{{ '更新模式' if mode == 'upsert' else '跳过模式' }}</span></div>
+  <p class="muted">文件：{{ filename }}</p>
+  <div class="preview-grid">
+    <div class="preview-item"><div class="stat-value">{{ preview.insert }}</div><div class="stat-label">将新增</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview.update }}</div><div class="stat-label">将更新</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview.skip }}</div><div class="stat-label">将跳过</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview.error }}</div><div class="stat-label">无法解析</div></div>
+  </div>
+
+  {% if missing_columns %}
+  <div class="flash error">缺少列：{{ missing_columns|join('、') }}，这些列将按空值导入。</div>
+  {% endif %}
+
+  {% if errors %}
+  <h3>行级问题（错误行不会写入）</h3>
+  <table class="table compact">
+    <thead><tr><th class="num">行号</th><th>类型</th><th>原因</th></tr></thead>
+    <tbody>
+    {% for item in errors %}
+      <tr><td class="num">{{ item.row }}</td>
+        <td>{{ '错误' if item.severity == 'error' else '提醒' }}</td>
+        <td>{{ item.reason }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  <form method="post" action="/bids/import/confirm" class="form-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <button type="submit" class="btn primary">{{ icon('check', 15) }}确认写入</button>
+    <a class="btn" href="/bids/import">重新选择文件</a>
+  </form>
+</section>
+
+{% else %}
+<section class="card">
+  <div class="card-head"><h2>选择台账文件</h2></div>
+  <p class="muted">
+    只接受 .xlsx；工作表须为「投标决策台账」，第 1 行分组名、第 2 行列名、第 3 行起为数据。
+    列按列名匹配，不按位置匹配。
+  </p>
+  <form method="post" action="/bids/import" enctype="multipart/form-data" class="import-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="file">Excel 文件</label>
+      <input id="file" name="file" type="file" accept=".xlsx" required>
+    </div>
+    <div class="field">
+      <label>重复记录处理</label>
+      <label class="radio"><input type="radio" name="mode" value="upsert" checked> 更新已存在的记录</label>
+      <label class="radio"><input type="radio" name="mode" value="skip"> 跳过已存在的记录</label>
+      <div class="hint">判定键：公示链接非空时按公示链接，否则按项目名称 + 招标年份</div>
+    </div>
+    <button type="submit" class="btn primary">{{ icon('upload', 15) }}上传并预览</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

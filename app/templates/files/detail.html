@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}{{ file.original_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="file-title" title="{{ file.original_name }}">{{ file.original_name }}</h1>
+    <div class="meta" style="margin-bottom:0;">
+      <span>{{ DOC_TYPES.get(file.doc_type, file.doc_type) }}</span>
+      <span class="dot-separator">·</span><span>{{ file.size_bytes|filesize }}</span>
+      <span class="dot-separator">·</span><span>{{ file.uploaded_by_name }}</span>
+      <span class="dot-separator">·</span><span>{{ file.created_at|dt }}</span>
+    </div>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/files">{{ icon('arrow-left') }}返回文件库</a>
+    <a class="btn" href="/files/{{ file.id }}/raw">{{ icon('download') }}下载原件</a>
+    {% if can_reprocess and file.status in ('uploaded', 'queued', 'parsing', 'chunking', 'embedding', 'failed') %}
+    <form method="post" action="/files/{{ file.id }}/reprocess" class="inline"
+          onsubmit="return confirm('重新处理会删除已有片段与向量，确认继续？');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn" type="submit">{{ icon('refresh') }}重新处理</button>
+    </form>
+    {% endif %}
+    {% if can_delete %}
+    <form method="post" action="/files/{{ file.id }}/delete" class="inline"
+          onsubmit="return confirm('确认删除该文件？片段与向量会一起删除。');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn danger" type="submit">{{ icon('trash') }}删除</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<section class="card">
+  <div class="card-head">
+    <h2>处理信息</h2>
+    <span class="tag status-{{ file.status }}" id="detail-status">{{ STATUS_LABELS.get(file.status, file.status) }}</span>
+  </div>
+  <dl class="file-meta-grid">
+    <div><dt>处理进度</dt><dd id="detail-progress">
+      {% if file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
+      {% elif file.chunks_total %}索引 {{ file.chunks_indexed or 0 }}/{{ file.chunks_total }} 片段
+      {% elif file.status == 'indexed' %}处理完成
+      {% else %}—{% endif %}
+    </dd></div>
+    <div><dt>写法片段</dt><dd>{{ file.chunks_indexed or 0 }}</dd></div>
+    <div><dt>证据片段</dt><dd>{{ file.chunks_evidence or 0 }}</dd></div>
+    <div><dt>重复片段</dt><dd>{{ file.chunks_duplicate or 0 }}</dd></div>
+    <div><dt>上传人</dt><dd>{{ file.uploaded_by_name or '—' }}</dd></div>
+    <div><dt>上传时间</dt><dd>{{ file.created_at|dt }}</dd></div>
+    <div><dt>处理完成</dt><dd>{{ file.processed_at|dt or '—' }}</dd></div>
+    <div><dt>文件类型</dt><dd>{{ file.ext|upper }}</dd></div>
+  </dl>
+  {% if non_terminal %}<div class="hint" id="detail-processing" style="margin-top:14px;">处理任务正在运行，页面会在状态变化后自动刷新。</div>{% endif %}
+  {% if file.error_msg %}<div class="error-panel"><strong>处理失败：</strong>{{ file.error_msg }}</div>{% endif %}
+  {% if file.status == 'needs_ocr' %}
+  <div class="flash warn" style="margin:14px 0 0;">{{ icon('alert', 17) }}<span>该 PDF 未检测到文字层，已标记为“待识别”。当前版本保留原件，可下载查看。</span></div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>原文查看</h2>
+    {% if file.ext == 'pdf' %}
+    <div class="row-form">
+      <label class="hint" for="page-number">页码</label>
+      <input class="page-jump" id="page-number" type="number" min="1" value="1" aria-label="PDF 页码">
+      <button type="button" class="btn small" id="go-page">定位</button>
+      <button type="button" class="btn small" id="copy-page">{{ icon('copy', 13) }}复制链接</button>
+    </div>
+    {% endif %}
+  </div>
+  {% if file.ext == 'pdf' %}
+  <iframe id="pdf-frame" class="pdf-frame" src="/files/{{ file.id }}/pdf" title="{{ file.original_name }} PDF 阅读器"></iframe>
+  {% else %}
+  <div class="word-preview">
+    <div>
+      {{ icon('file', 30) }}
+      <p>当前格式不提供浏览器内原文预览，可下载后使用本地 Office 应用查看。</p>
+      <a class="btn primary" href="/files/{{ file.id }}/raw">{{ icon('download') }}下载原件</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>内嵌图片 <span class="count">共 {{ images|length }} 张</span></h2>
+    {% if images %}<span class="hint">{{ images_done }} 张识别到文字</span>{% endif %}
+  </div>
+  {% if images %}
+  <div class="image-grid">
+    {% for image in images %}
+    <figure class="image-item">
+      <a href="/files/{{ file.id }}/images/{{ image.seq }}" target="_blank" rel="noopener">
+        <img loading="lazy" src="/files/{{ file.id }}/images/{{ image.seq }}?thumb=1" alt="第 {{ image.seq }} 张内嵌图片">
+      </a>
+      <figcaption>
+        <div class="image-meta">第 {{ image.seq }} 张{% if image.page_no %} · 第 {{ image.page_no }} 页{% endif %}</div>
+        <div class="hint">
+          {% if image.ocr_status == 'done' %}识别 {{ image.char_count }} 字
+          {% elif image.ocr_status == 'skipped' %}无文字
+          {% elif image.ocr_status == 'failed' %}未识别
+          {% else %}待识别{% endif %}
+        </div>
+        {% if image.ocr_text %}
+        <details>
+          <summary>识别文字</summary>
+          <div class="chunk-full">{{ image.ocr_text }}</div>
+        </details>
+        {% endif %}
+      </figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted" style="margin:0;">{% if file.status in ('queued','parsing','chunking','embedding') %}图片正在抽取中，完成后会自动显示。{% else %}未检测到内嵌图片。{% endif %}</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <h2>文本片段 <span class="count">{{ chunks|length }} 条</span></h2>
+  </div>
+  <div class="chunk-toolbar">
+    <input class="chunk-search" id="chunk-search" type="search" placeholder="筛选当前文件的片段正文或章节" aria-label="筛选当前文件片段">
+    <select id="chunk-category" aria-label="按片段类别筛选">
+      <option value="">全部类别</option>
+      <option value="content">写法类</option>
+      <option value="evidence">证据类</option>
+    </select>
+    <button type="button" class="btn small" id="toggle-chunks">展开当前结果</button>
+    <span class="chunk-count" id="chunk-visible">显示 {{ chunks|length }} 条</span>
+  </div>
+  <div class="table-wrap">
+    <table class="table compact chunk-table">
+      <thead><tr><th class="num">序号</th><th>类别</th><th>章节路径</th><th class="num">页码</th><th>正文</th></tr></thead>
+      <tbody id="chunk-body">
+      {% for chunk in chunks %}
+      <tr data-chunk-row data-category="{{ chunk.category }}" data-search="{{ (chunk.text ~ ' ' ~ (chunk.heading_path or ''))|lower }}">
+        <td class="num muted">{{ chunk.seq }}</td>
+        <td class="nowrap">
+          {% if chunk.category == 'evidence' %}<span class="tag">证据</span>{% else %}<span class="tag tag-win">写法</span>{% endif %}
+        </td>
+        <td class="muted" style="min-width:180px;">{{ chunk.heading_path or '—' }}</td>
+        <td class="num">
+          {% if chunk.page_no %}
+          <a class="page-link" href="/files/{{ file.id }}#page={{ chunk.page_no }}" data-page="{{ chunk.page_no }}">{{ chunk.page_no }}</a>
+          {% else %}—{% endif %}
+        </td>
+        <td style="min-width:360px;">
+          <details>
+            <summary>{{ chunk.text[:90] }}{% if chunk.text|length > 90 %}…{% endif %}</summary>
+            <div class="chunk-full">{{ chunk.text }}</div>
+          </details>
+          {% if chunk.dup_of %}<span class="dup-note">与第 {{ chunk.dup_of }} 号片段重复</span>{% endif %}
+          {% if dup_map.get(chunk.id) %}<span class="dup-note">另见于 {{ dup_map[chunk.id] }} 份文件</span>{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="empty-inline">暂无文本片段</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script>
+(function () {
+  var fileId = {{ file.id }};
+  var frame = document.getElementById('pdf-frame');
+  var pageInput = document.getElementById('page-number');
+  var currentPage = 1;
+  var initialPage = parseInt((window.location.hash.match(/page=(\d+)/) || [])[1] || '', 10);
+
+  function goPage(page, updateHash) {
+    page = parseInt(page, 10);
+    if (!page || page < 1 || !frame) { return; }
+    currentPage = page;
+    if (pageInput) { pageInput.value = page; }
+    frame.src = '/files/' + fileId + '/pdf#page=' + page;
+    if (updateHash !== false) {
+      history.replaceState(null, '', '#page=' + page);
+    }
+  }
+
+  document.querySelectorAll('[data-page]').forEach(function (link) {
+    link.addEventListener('click', function (event) {
+      event.preventDefault();
+      goPage(link.dataset.page);
+    });
+  });
+  var goButton = document.getElementById('go-page');
+  if (goButton && pageInput) {
+    goButton.addEventListener('click', function () { goPage(pageInput.value); });
+    pageInput.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { event.preventDefault(); goPage(pageInput.value); }
+    });
+  }
+  var copyButton = document.getElementById('copy-page');
+  if (copyButton) {
+    copyButton.addEventListener('click', async function () {
+      var url = window.location.origin + '/files/' + fileId + '#page=' + currentPage;
+      try {
+        await navigator.clipboard.writeText(url);
+        window.kbToast('已复制第 ' + currentPage + ' 页链接');
+      } catch (err) {
+        window.kbToast('复制失败，请复制浏览器地址');
+      }
+    });
+  }
+  if (frame && initialPage) {
+    frame.addEventListener('load', function onLoad() {
+      frame.removeEventListener('load', onLoad);
+      goPage(initialPage, false);
+    });
+  }
+  window.addEventListener('hashchange', function () {
+    var page = parseInt((window.location.hash.match(/page=(\d+)/) || [])[1] || '', 10);
+    if (page && page !== currentPage) { goPage(page, false); }
+  });
+
+  var search = document.getElementById('chunk-search');
+  var category = document.getElementById('chunk-category');
+  var rows = Array.prototype.slice.call(document.querySelectorAll('[data-chunk-row]'));
+  var visible = document.getElementById('chunk-visible');
+  var toggle = document.getElementById('toggle-chunks');
+  function filterChunks() {
+    var query = (search.value || '').trim().toLowerCase();
+    var cat = category.value;
+    var count = 0;
+    rows.forEach(function (row) {
+      var matchesText = !query || (row.dataset.search || '').indexOf(query) >= 0;
+      var matchesCategory = !cat || row.dataset.category === cat;
+      row.hidden = !(matchesText && matchesCategory);
+      if (!row.hidden) { count += 1; }
+    });
+    visible.textContent = '显示 ' + count + ' 条';
+  }
+  if (search && category) {
+    search.addEventListener('input', filterChunks);
+    category.addEventListener('change', filterChunks);
+  }
+  if (toggle) {
+    toggle.addEventListener('click', function () {
+      var visibleRows = rows.filter(function (row) { return !row.hidden; });
+      var shouldOpen = visibleRows.some(function (row) {
+        var details = row.querySelector('details');
+        return details && !details.open;
+      });
+      visibleRows.forEach(function (row) {
+        var details = row.querySelector('details');
+        if (details) { details.open = shouldOpen; }
+      });
+      toggle.textContent = shouldOpen ? '收起当前结果' : '展开当前结果';
+    });
+  }
+
+  {% if non_terminal %}
+  var poll = setInterval(async function () {
+    try {
+      var response = await fetch('/api/files/{{ file.id }}/status');
+      if (!response.ok) { return; }
+      var item = await response.json();
+      if (['indexed', 'needs_ocr', 'failed'].indexOf(item.status) >= 0) {
+        clearInterval(poll);
+        window.location.reload();
+      }
+    } catch (err) { /* 下一次轮询继续 */ }
+  }, 2000);
+  {% endif %}
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,253 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}{{ '新建评分卡' if is_new else scorecard.project_name }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ '新建评分卡' if is_new else scorecard.project_name }}</h1>
+    {% if not is_new %}<p class="page-subtitle">投标可行性评估与证据记录</p>{% endif %}
+  </div>
+  <div class="actions">
+    <a class="btn" href="/scorecards">{{ icon('arrow-left') }}返回列表</a>
+    {% if can_edit %}<button type="submit" form="scorecard-form" class="btn primary">{{ icon('check') }}保存评分卡</button>{% endif %}
+  </div>
+</div>
+
+{% if scorecard.eligibility_status == 'fail' %}
+<div class="flash error" role="alert">{{ icon('alert', 17) }}<span>资格不满足，评分结果仅供参考。</span></div>
+{% endif %}
+{% if errors.get('weights') %}
+<div class="flash error" role="alert">{{ icon('alert', 17) }}<span>{{ errors['weights'] }}</span></div>
+{% endif %}
+{% if not can_edit %}
+<div class="readonly-banner">{{ icon('shield', 15) }}当前为只读模式，评分与证据信息不可修改。</div>
+{% endif %}
+
+<form method="post" action="{{ '/scorecards/new' if is_new else '/scorecards/' ~ scorecard.id }}"
+      id="scorecard-form" data-unsaved data-shortcut-save>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+  <section class="card">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">1</span><h2>基本信息</h2></div>
+      <span class="section-description">关联台账并设置决策阈值</span>
+    </div>
+    <div class="form-grid">
+      <div class="field {{ 'has-error' if errors.get('project_name') }}">
+        <label for="project_name">评估项目名称<span class="req">*</span></label>
+        <input id="project_name" name="project_name" value="{{ scorecard.get('project_name') or '' }}" required
+               {% if not can_edit %}disabled{% endif %}>
+        {% if errors.get('project_name') %}<div class="field-error">{{ errors['project_name'] }}</div>{% endif %}
+      </div>
+      <div class="field">
+        <label for="bid_id">关联台账（可选）</label>
+        <select id="bid_id" name="bid_id" {% if not can_edit %}disabled{% endif %}>
+          <option value="">不关联</option>
+          {% for bid in bids %}
+          <option value="{{ bid.id }}" {{ 'selected' if scorecard.get('bid_id') == bid.id else '' }}>
+            {{ bid.year }} · {{ bid.project_name }}
+          </option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field {{ 'has-error' if errors.get('eligibility_status') }}">
+        <label for="eligibility_status">资格判断</label>
+        <select id="eligibility_status" name="eligibility_status" {% if not can_edit %}disabled{% endif %}>
+          {% for value in eligibility_values %}
+          <option value="{{ value }}" {{ 'selected' if (scorecard.get('eligibility_status') or '') == value else '' }}>
+            {{ ELIGIBILITY_LABELS.get(value, value) }}
+          </option>
+          {% endfor %}
+        </select>
+        {% if errors.get('eligibility_status') %}<div class="field-error">{{ errors['eligibility_status'] }}</div>{% endif %}
+      </div>
+      <div class="field">
+        <label for="threshold_go">建议投标阈值（≥）</label>
+        <input id="threshold_go" name="threshold_go" type="number" step="0.1"
+               value="{{ scorecard.get('threshold_go', 7) }}" {% if not can_edit %}disabled{% endif %}>
+        {% if errors.get('threshold_go') %}<div class="field-error">{{ errors['threshold_go'] }}</div>{% endif %}
+      </div>
+      <div class="field">
+        <label for="threshold_caution">谨慎投标阈值（≥）</label>
+        <input id="threshold_caution" name="threshold_caution" type="number" step="0.1"
+               value="{{ scorecard.get('threshold_caution', 5) }}" {% if not can_edit %}disabled{% endif %}>
+        <div class="field-error" id="threshold-error" {% if not errors.get('threshold_caution') %}hidden{% endif %}>{{ errors.get('threshold_caution', '') }}</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div class="section-title"><span class="step-number">2</span><h2>六维评分</h2></div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <span class="weight-total" id="weight-total">权重合计 —</span>
+        {% if can_edit %}<button type="button" class="btn small" id="normalize-weights">{{ icon('refresh', 13) }}按比例归一化</button>{% endif %}
+      </div>
+    </div>
+
+    <datalist id="evidence-files">
+      {% for file in files %}<option value="{{ file.original_name }}"></option>{% endfor %}
+    </datalist>
+    <div class="table-wrap">
+      <table class="table score-table">
+        <thead>
+        <tr>
+          <th>评估维度</th><th class="num">权重（%）</th><th class="num">得分（0–10）</th>
+          <th class="num">加权得分</th><th>评估要点</th><th>证据位置</th>
+        </tr>
+        </thead>
+        <tbody>
+        {% for item in items %}
+        <tr>
+          <td><input name="dimension_{{ loop.index }}" value="{{ item.dimension }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 项评估维度"></td>
+          <td><input class="weight-input" name="weight_{{ loop.index }}" type="number" step="any"
+                     value="{{ (item.weight * 100)|round(2)|num }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 项权重"></td>
+          <td><input class="score-input" name="score_{{ loop.index }}" type="number" step="0.1" min="0" max="10"
+                     value="{{ item.score if item.score is not none else '' }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 项得分"></td>
+          <td class="num weighted" data-index="{{ loop.index }}">
+            {{ '%.2f'|format((item.weight or 0) * (item.score or 0)) if item.score is not none else '—' }}
+          </td>
+          <td><input name="tip_{{ loop.index }}" value="{{ item.tip or '' }}" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 项评估要点"></td>
+          <td><input name="evidence_{{ loop.index }}" value="{{ item.evidence_ref or '' }}" list="evidence-files"
+                     placeholder="文件名 + 页码或章节" {% if not can_edit %}disabled{% endif %} aria-label="第 {{ loop.index }} 项证据位置"></td>
+        </tr>
+        {% if errors.get('weight_' ~ loop.index) or errors.get('score_' ~ loop.index) %}
+        <tr><td colspan="6" class="field-error">
+          {{ errors.get('weight_' ~ loop.index, '') }} {{ errors.get('score_' ~ loop.index, '') }}
+        </td></tr>
+        {% endif %}
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <div class="score-summary">
+      <div class="score-summary-item">
+        <span class="score-summary-label">加权总分</span>
+        <span class="score-summary-value" id="total-score">{{ '%.2f'|format(total) if total is not none else '—' }}</span>
+        <span class="muted"> / 10</span>
+      </div>
+      <div class="score-summary-item">
+        <span class="score-summary-label">投标建议</span>
+        <span class="score-summary-value decision-text"><span class="tag decision-{{ decision }}" id="decision-tag" style="font-size:14px;padding:5px 12px;">{{ decision }}</span></span>
+      </div>
+      <div class="score-summary-item">
+        <span class="score-summary-label">资格状态</span>
+        <span class="score-summary-value decision-text">{{ ELIGIBILITY_LABELS.get(scorecard.get('eligibility_status', ''), '未判断') }}</span>
+      </div>
+      <div class="score-summary-note">总分仅对已填写得分的维度求和；全部得分为空时显示“待评分”。</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><div class="section-title"><span class="step-number">3</span><h2>备注</h2></div></div>
+    <textarea name="note" rows="3" {% if not can_edit %}disabled{% endif %} placeholder="记录主要风险、待核实事项或决策说明">{{ scorecard.get('note') or '' }}</textarea>
+  </section>
+
+  {% if can_edit %}
+  <div class="form-actions save-bar">
+    <span class="save-hint" id="save-status">{{ icon('check', 14) }}评分会随保存重新计算</span>
+    <a class="btn" href="/scorecards">取消</a>
+    <button type="submit" class="btn primary">{{ icon('check') }}保存评分卡</button>
+  </div>
+  {% endif %}
+</form>
+
+<script>
+(function () {
+  var form = document.getElementById('scorecard-form');
+  var thresholdGo = document.getElementById('threshold_go');
+  var thresholdCaution = document.getElementById('threshold_caution');
+  var weightTotal = document.getElementById('weight-total');
+  var totalEl = document.getElementById('total-score');
+  var decisionTag = document.getElementById('decision-tag');
+  var thresholdError = document.getElementById('threshold-error');
+
+  function decisionFor(total, go, caution) {
+    if (total === null) { return '待评分'; }
+    if (total > 0 && total >= go) { return '建议投标'; }
+    if (total >= caution) { return '谨慎投标'; }
+    return '放弃投标';
+  }
+
+  function recalc() {
+    var total = 0;
+    var weightSum = 0;
+    var hasScore = false;
+    form.querySelectorAll('.score-table tbody tr').forEach(function (row) {
+      var weight = row.querySelector('input[name^="weight_"]');
+      var score = row.querySelector('input[name^="score_"]');
+      var out = row.querySelector('.weighted');
+      if (!weight || !score || !out) { return; }
+      var w = parseFloat(weight.value);
+      var s = parseFloat(score.value);
+      if (!isNaN(w)) { weightSum += w; }
+      if (!isNaN(w) && !isNaN(s)) {
+        hasScore = true;
+        total += (w / 100) * s;
+        out.textContent = ((w / 100) * s).toFixed(2);
+      } else {
+        out.textContent = '—';
+      }
+    });
+
+    var roundedWeight = Math.round(weightSum * 100) / 100;
+    weightTotal.textContent = '权重合计 ' + roundedWeight + '%';
+    weightTotal.classList.toggle('valid', Math.abs(weightSum - 100) <= 0.01);
+
+    var go = parseFloat(thresholdGo.value);
+    var caution = parseFloat(thresholdCaution.value);
+    var invalidThresholds = !isNaN(go) && !isNaN(caution) && caution > go;
+    thresholdError.hidden = !invalidThresholds;
+    thresholdError.textContent = invalidThresholds ? '谨慎投标阈值不能高于建议投标阈值' : '';
+    thresholdCaution.setCustomValidity(invalidThresholds ? '请调整阈值' : '');
+
+    var decision = decisionFor(hasScore ? total : null, go, caution);
+    totalEl.textContent = hasScore ? total.toFixed(2) : '—';
+    decisionTag.textContent = decision;
+    decisionTag.className = 'tag decision-' + decision;
+  }
+
+  form.querySelectorAll('input, select').forEach(function (input) {
+    input.addEventListener('input', recalc);
+    input.addEventListener('change', recalc);
+  });
+
+  var normalize = document.getElementById('normalize-weights');
+  if (normalize) {
+    normalize.addEventListener('click', function () {
+      var weights = Array.prototype.slice.call(form.querySelectorAll('input[name^="weight_"]'));
+      var sum = weights.reduce(function (acc, input) {
+        var value = parseFloat(input.value);
+        return acc + (isNaN(value) ? 0 : value);
+      }, 0);
+      if (sum <= 0) {
+        [20, 20, 20, 20, 10, 10].forEach(function (value, index) {
+          if (weights[index]) { weights[index].value = value; }
+        });
+      } else {
+        var allocated = 0;
+        weights.forEach(function (input, index) {
+          if (index === weights.length - 1) {
+            input.value = Math.round((100 - allocated) * 100) / 100;
+          } else {
+            var value = Math.round((parseFloat(input.value) || 0) / sum * 10000) / 100;
+            input.value = value;
+            allocated += value;
+          }
+        });
+      }
+      recalc();
+      form.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  form.addEventListener('submit', function () {
+    form.querySelectorAll('button[type="submit"]').forEach(function (button) {
+      button.classList.add('loading');
+    });
+  });
+  recalc();
+})();
+</script>
+{% endblock %}
