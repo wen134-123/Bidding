@@ -23,5 +23,9 @@ tools/bin/
 
 # 编辑器与系统
 .DS_Store
+.~*
 .idea/
 .vscode/
+
+# Node 依赖与运行期缓存
+node_modules/
