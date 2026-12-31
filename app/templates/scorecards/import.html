@@ -1,0 +1,182 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}导入评分卡{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="head-title">
+    <a class="head-back" href="/scorecards" data-smart-back title="返回评分卡列表" aria-label="返回评分卡列表">{{ icon('arrow-left', 20) }}</a>
+    <div>
+      <h1>导入评分卡 Excel</h1>
+      <p class="page-subtitle">每个符合评分卡版式的工作表创建一张评分卡，导入前可预览新增、更新与异常页签。</p>
+    </div>
+  </div>
+</div>
+
+<div class="import-steps">
+  <div class="import-step {{ 'active' if not preview and not result else '' }}">1. 上传并预检</div>
+  <div class="import-step {{ 'active' if preview else '' }}">2. 确认导入</div>
+  <div class="import-step {{ 'active' if result else '' }}">3. 完成</div>
+</div>
+
+{% if error %}
+<div class="flash error">{{ icon('alert', 16) }}<span>{{ error }}</span></div>
+{% endif %}
+
+{% if result %}
+<section class="card">
+  <div class="card-head"><h2>导入完成</h2><a class="btn small primary" href="/scorecards">查看评分卡{{ icon('arrow-right', 13) }}</a></div>
+  <table class="table compact">
+    <tr><th>新建</th><td class="num">{{ result.created }}</td></tr>
+    <tr><th>更新</th><td class="num">{{ result.updated }}</td></tr>
+    <tr><th>跳过</th><td class="num">{{ result.skipped }}</td></tr>
+    <tr><th>失败</th><td class="num">{{ result.failed }}</td></tr>
+  </table>
+  {% if failures %}
+  <h3>失败页签</h3>
+  <table class="table compact">
+    <thead><tr><th>工作表</th><th>项目</th><th>原因</th></tr></thead>
+    <tbody>
+    {% for f in failures %}
+      <tr><td>{{ f.sheet }}</td><td>{{ f.project }}</td><td>{{ f.reason }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  <p class="form-actions"><a class="btn primary" href="/scorecards">返回评分卡列表</a></p>
+</section>
+
+{% elif preview %}
+<section class="card">
+  <div class="card-head">
+    <h2>导入预览</h2>
+    <span class="tag">{{ '同名更新模式' if mode == 'upsert' else '同名跳过模式' }}</span>
+  </div>
+  <p class="muted">文件：{{ filename }}</p>
+  <div class="preview-grid">
+    <div class="preview-item"><div class="stat-value">{{ preview['create'] }}</div><div class="stat-label">将新建</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['update'] }}</div><div class="stat-label">将更新</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['skip'] }}</div><div class="stat-label">将跳过</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['error'] }}</div><div class="stat-label">异常页签</div></div>
+  </div>
+
+  {% if entries %}
+  <div class="table-wrap">
+    <table class="table compact">
+      <thead>
+      <tr><th>工作表</th><th>评估项目</th><th class="num">维度</th><th class="num">加权总分</th>
+        <th>资格</th><th>关联台账</th><th>处理</th><th>提示</th></tr>
+      </thead>
+      <tbody>
+      {% for entry in entries %}
+      {% set card = entry.card %}
+      <tr>
+        <td class="muted nowrap">{{ card.sheet_name }}</td>
+        <td style="min-width:240px;">
+          <strong>{{ card.project_name }}</strong>
+          {% if card.warnings %}
+          <div class="cell-sub">{% for w in card.warnings %}<div>{{ w }}</div>{% endfor %}</div>
+          {% endif %}
+        </td>
+        <td class="num">{{ card.items|length }}</td>
+        <td class="num">{{ '%.2f'|format(card.total) if card.total is not none else '—' }}</td>
+        <td>{{ ELIGIBILITY_LABELS.get(card.eligibility, '未判断') }}</td>
+        <td>{% if card.bid_id %}<span class="tag tag-win">#{{ card.bid_ledger_seq if card.bid_ledger_seq is not none else card.bid_id }} 已匹配</span>{% else %}<span class="muted">未匹配</span>{% endif %}</td>
+        <td>
+          {% if entry.action == 'create' %}<span class="tag tag-win">新建</span>
+          {% elif entry.action == 'update' %}<span class="tag tag-pending">更新 #{{ entry.existing_id }}</span>
+          {% else %}<span class="tag tag-lose">跳过同名</span>{% endif %}
+        </td>
+        <td class="muted">阈值 {{ card.threshold_go|num }} / {{ card.threshold_caution|num }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if blockers %}
+  <h3>无法导入的页签（不会写入）</h3>
+  <table class="table compact">
+    <thead><tr><th>工作表</th><th>项目</th><th>原因</th></tr></thead>
+    <tbody>
+    {% for item in blockers %}
+      <tr><td>{{ item.sheet }}</td><td>{{ item.project }}</td><td class="field-error">{{ item.reason }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+
+  {% if skipped %}
+  <p class="muted" style="margin-top:14px;">
+    已自动忽略 {{ skipped|length }} 个非评分卡/空白工作表：
+    {{ skipped | map(attribute='name') | join('、') }}
+  </p>
+  {% endif %}
+
+  <form method="post" action="/scorecards/import/confirm" class="form-actions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <button type="submit" class="btn primary" {% if preview['create'] + preview['update'] == 0 %}disabled{% endif %}>
+      {{ icon('check', 15) }}确认导入
+    </button>
+    <a class="btn" href="/scorecards/import">重新选择文件</a>
+  </form>
+</section>
+
+{% else %}
+<section class="card">
+  <div class="card-head"><h2>选择评分卡文件</h2></div>
+  <p class="muted">
+    只接受 .xlsx；每个包含「维度 / 权重 / 得分」表头的工作表视为一张评分卡，项目名称取「评估项目」右侧单元格（模板 C13）。
+    「评分卡目录」、台账、人员库等非评分卡页会自动忽略；权重支持小数（0.2）或百分数（20）。
+  </p>
+  <form method="post" action="/scorecards/import" enctype="multipart/form-data" class="import-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="field">
+      <label for="file">Excel 文件</label>
+      <input id="file" name="file" type="file" accept=".xlsx" required>
+    </div>
+    <div class="field">
+      <label>同名评分卡处理</label>
+      <label class="radio">
+        <input type="radio" name="mode" value="upsert" checked>
+        <span class="radio-text">更新已存在的同名评分卡（按项目全称匹配，覆盖其六个维度评分）</span>
+      </label>
+      <label class="radio">
+        <input type="radio" name="mode" value="skip">
+        <span class="radio-text">跳过已存在的同名评分卡</span>
+      </label>
+      <div class="hint">导入时会按项目全称自动关联台账记录；关联不到时可在评分卡详情中手动选择。</div>
+    </div>
+    <div class="form-actions">
+      <button type="submit" class="btn primary">{{ icon('upload', 15) }}上传并预览</button>
+      <a class="btn" href="/scorecards/import/template">{{ icon('download', 15) }}下载导入模板</a>
+    </div>
+  </form>
+</section>
+{% endif %}
+
+{% if preview %}
+<script src="/static/import-progress.js"></script>
+<script>
+  KBImportProgress.mount(document.querySelector('form[action="/scorecards/import/confirm"]'), {
+    streamUrl: "/scorecards/import/confirm/stream",
+    listUrl: "/scorecards",
+    listLabel: "查看评分卡",
+    againUrl: "/scorecards/import",
+    metrics: [
+      { key: "created", label: "新建" },
+      { key: "updated", label: "更新" },
+      { key: "skipped", label: "跳过" },
+      { key: "failed", label: "失败" }
+    ],
+    failColumns: [
+      { key: "sheet", label: "工作表" },
+      { key: "project", label: "项目" },
+      { key: "reason", label: "原因" }
+    ]
+  });
+</script>
+{% endif %}
+{% endblock %}

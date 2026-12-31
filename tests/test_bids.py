@@ -40,3 +40,37 @@ def test_create_bid_normalizes_scheme_free_notice_url_and_competitor_rows(admin)
         }
     finally:
         conn.close()
+
+
+def test_new_bid_allocates_ledger_seq_and_update_keeps_it(admin):
+    client, csrf = admin
+    payload = {
+        "project_name": "稳定序号测试项目",
+        "year": 2026,
+        "result": "pending",
+        "price_note": "据实结算",
+    }
+    response = client.post(
+        "/api/bids",
+        json=payload,
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 201, response.text
+    bid_id = response.json()["id"]
+    assert client.get(f"/api/bids/{bid_id}").json()["ledger_seq"] == 1
+
+    update = client.put(
+        f"/api/bids/{bid_id}",
+        json={**payload, "result": "abandon", "review_note": "更新不应换号"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert update.status_code == 200, update.text
+    assert client.get(f"/api/bids/{bid_id}").json()["ledger_seq"] == 1
+
+    second = client.post(
+        "/api/bids",
+        json={**payload, "project_name": "第二条"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    second_id = second.json()["id"]
+    assert client.get(f"/api/bids/{second_id}").json()["ledger_seq"] == 2

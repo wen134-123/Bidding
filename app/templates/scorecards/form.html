@@ -1,14 +1,28 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
 {% block title %}{{ '新建评分卡' if is_new else scorecard.project_name }}{% endblock %}
+{% block body_class %}kb-detail{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div>
-    <h1>{{ '新建评分卡' if is_new else scorecard.project_name }}</h1>
-    {% if not is_new %}<p class="page-subtitle">投标可行性评估与证据记录</p>{% endif %}
+  <div class="head-title">
+    <a class="head-back" href="/scorecards" data-smart-back title="返回评分卡列表" aria-label="返回评分卡列表">{{ icon('arrow-left', 20) }}</a>
+    <div>
+      <h1>{{ '新建评分卡' if is_new else scorecard.project_name }}</h1>
+      {% if not is_new %}<p class="page-subtitle">投标可行性评估与证据记录</p>{% endif %}
+    </div>
   </div>
   <div class="actions">
-    <a class="btn" href="/scorecards">{{ icon('arrow-left') }}返回列表</a>
+    {% if can_edit %}<span class="head-save-hint" id="save-status">{{ icon('check', 14) }}评分会随保存重新计算</span>{% endif %}
+    {% if not is_new and user and user.role == 'admin' %}
+    <form method="post" action="/scorecards/{{ scorecard.id }}/delete" class="inline"
+          data-confirm
+          data-confirm-title="删除评分卡"
+          data-confirm-message="确认删除这张评分卡？全部评分项会一并删除，操作不可恢复。"
+          data-confirm-ok="确认删除">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn danger">{{ icon('trash', 14) }}删除</button>
+    </form>
+    {% endif %}
     {% if can_edit %}<button type="submit" form="scorecard-form" class="btn primary">{{ icon('check') }}保存评分卡</button>{% endif %}
   </div>
 </div>
@@ -23,11 +37,13 @@
 <div class="readonly-banner">{{ icon('shield', 15) }}当前为只读模式，评分与证据信息不可修改。</div>
 {% endif %}
 
+<div class="detail-shell">
+<div class="detail-main">
 <form method="post" action="{{ '/scorecards/new' if is_new else '/scorecards/' ~ scorecard.id }}"
       id="scorecard-form" data-unsaved data-shortcut-save>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-  <section class="card">
+  <section class="card" id="section-basic">
     <div class="card-head">
       <div class="section-title"><span class="step-number">1</span><h2>基本信息</h2></div>
       <span class="section-description">关联台账并设置决策阈值</span>
@@ -45,7 +61,7 @@
           <option value="">不关联</option>
           {% for bid in bids %}
           <option value="{{ bid.id }}" {{ 'selected' if scorecard.get('bid_id') == bid.id else '' }}>
-            {{ bid.year }} · {{ bid.project_name }}
+            #{{ bid.ledger_seq if bid.ledger_seq is not none else bid.id }} · {{ bid.year }} · {{ bid.project_name }}
           </option>
           {% endfor %}
         </select>
@@ -76,7 +92,7 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="section-scoring">
     <div class="card-head">
       <div class="section-title"><span class="step-number">2</span><h2>六维评分</h2></div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
@@ -139,19 +155,19 @@
     </div>
   </section>
 
-  <section class="card">
+  <section class="card" id="section-note">
     <div class="card-head"><div class="section-title"><span class="step-number">3</span><h2>备注</h2></div></div>
     <textarea name="note" rows="3" {% if not can_edit %}disabled{% endif %} placeholder="记录主要风险、待核实事项或决策说明">{{ scorecard.get('note') or '' }}</textarea>
   </section>
-
-  {% if can_edit %}
-  <div class="form-actions save-bar">
-    <span class="save-hint" id="save-status">{{ icon('check', 14) }}评分会随保存重新计算</span>
-    <a class="btn" href="/scorecards">取消</a>
-    <button type="submit" class="btn primary">{{ icon('check') }}保存评分卡</button>
-  </div>
-  {% endif %}
 </form>
+</div><!-- /.detail-main -->
+
+<aside class="detail-rail" aria-label="评分卡分区导航">
+  <a href="#section-basic">基本信息</a>
+  <a href="#section-scoring">六维评分</a>
+  <a href="#section-note">备注</a>
+</aside>
+</div><!-- /.detail-shell -->
 
 <script>
 (function () {

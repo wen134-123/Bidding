@@ -40,6 +40,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_user_action ON audit_log(user_id, action);
 
 CREATE TABLE IF NOT EXISTS bids (
   id INTEGER PRIMARY KEY,
+  ledger_seq INTEGER,                         -- 稳定台账序号：导入/新建时分配，不随筛选排序变化
   project_name TEXT NOT NULL,                  -- 项目名称*
   year INTEGER NOT NULL,                       -- 招标年份*
   industry TEXT, region TEXT, purchaser TEXT,
@@ -53,7 +54,7 @@ CREATE TABLE IF NOT EXISTS bids (
   price_note TEXT,
   tech_score REAL, business_score REAL, price_score REAL, total_score REAL,
   rank INTEGER,
-  result TEXT NOT NULL CHECK (result IN ('win','lose','void','pending')),
+  result TEXT NOT NULL CHECK (result IN ('win','lose','void','pending','abandon')),
   lose_reason TEXT, disqualify_reason TEXT,
   actual_cost REAL, gross_profit REAL,
   customer_feedback TEXT, review_note TEXT,
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS bids (
 );
 CREATE INDEX IF NOT EXISTS idx_bids_year_result ON bids(year, result);
 CREATE INDEX IF NOT EXISTS idx_bids_name_year ON bids(project_name, year);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bids_ledger_seq ON bids(ledger_seq);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_bids_notice_url ON bids(notice_url) WHERE notice_url <> '';
 
 CREATE TABLE IF NOT EXISTS bid_competitors (

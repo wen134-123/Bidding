@@ -29,3 +29,6 @@ tools/bin/
 
 # Node 依赖与运行期缓存
 node_modules/
+
+# 终端会话录制残留
+screenlog.*

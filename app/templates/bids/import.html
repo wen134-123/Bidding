@@ -3,8 +3,10 @@
 {% block title %}导入台账{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>导入台账 Excel</h1><p class="page-subtitle">先预检新增、更新与异常行，确认后再写入台账。</p></div>
-  <div class="actions"><a class="btn" href="/bids">{{ icon('arrow-left') }}返回列表</a></div>
+  <div class="head-title">
+    <a class="head-back" href="/bids" data-smart-back title="返回台账列表" aria-label="返回台账列表">{{ icon('arrow-left', 20) }}</a>
+    <div><h1>导入台账 Excel</h1><p class="page-subtitle">先预检新增、更新与异常行，确认后再写入台账。</p></div>
+  </div>
 </div>
 
 <div class="import-steps">
@@ -48,10 +50,10 @@
   <div class="card-head"><h2>导入预览</h2><span class="tag">{{ '更新模式' if mode == 'upsert' else '跳过模式' }}</span></div>
   <p class="muted">文件：{{ filename }}</p>
   <div class="preview-grid">
-    <div class="preview-item"><div class="stat-value">{{ preview.insert }}</div><div class="stat-label">将新增</div></div>
-    <div class="preview-item"><div class="stat-value">{{ preview.update }}</div><div class="stat-label">将更新</div></div>
-    <div class="preview-item"><div class="stat-value">{{ preview.skip }}</div><div class="stat-label">将跳过</div></div>
-    <div class="preview-item"><div class="stat-value">{{ preview.error }}</div><div class="stat-label">无法解析</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['insert'] }}</div><div class="stat-label">将新增</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['update'] }}</div><div class="stat-label">将更新</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['skip'] }}</div><div class="stat-label">将跳过</div></div>
+    <div class="preview-item"><div class="stat-value">{{ preview['error'] }}</div><div class="stat-label">无法解析</div></div>
   </div>
 
   {% if missing_columns %}
@@ -85,8 +87,8 @@
 <section class="card">
   <div class="card-head"><h2>选择台账文件</h2></div>
   <p class="muted">
-    只接受 .xlsx；工作表须为「投标决策台账」，第 1 行分组名、第 2 行列名、第 3 行起为数据。
-    列按列名匹配，不按位置匹配。
+    只接受 .xlsx；优先识别「投标决策台账」工作表，若只导出了台账页（例如表名为 Sheet1）也会按表头自动识别。
+    通常第 1 行为分组名、第 2 行为列名、第 3 行起为数据；列按列名匹配，不按位置匹配，列名后的 * 与空格不影响识别。
   </p>
   <form method="post" action="/bids/import" enctype="multipart/form-data" class="import-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -103,5 +105,28 @@
     <button type="submit" class="btn primary">{{ icon('upload', 15) }}上传并预览</button>
   </form>
 </section>
+{% endif %}
+
+{% if preview %}
+<script src="/static/import-progress.js"></script>
+<script>
+  KBImportProgress.mount(document.querySelector('form[action="/bids/import/confirm"]'), {
+    streamUrl: "/bids/import/confirm/stream",
+    listUrl: "/bids",
+    listLabel: "查看台账",
+    againUrl: "/bids/import",
+    errorCsvUrl: "/bids/import/errors/__TOKEN__.csv",
+    metrics: [
+      { key: "inserted", label: "新增" },
+      { key: "updated", label: "更新" },
+      { key: "skipped", label: "跳过" },
+      { key: "failed", label: "失败" }
+    ],
+    failColumns: [
+      { key: "row", label: "行号" },
+      { key: "reason", label: "原因" }
+    ]
+  });
+</script>
 {% endif %}
 {% endblock %}

@@ -1,0 +1,57 @@
+{% from "icons.html" import icon %}
+{# 列表底部悬浮分页条：总数 + 每页条数 + 跳页 + 首页/页码/末页。
+   依赖后端 pager（web.paginate）与 querystring（仅筛选条件，不含 page/page_size）。 #}
+{% macro list_pager(pager, action, querystring="", filter_params={}, noun="条") %}
+{% set base = action ~ "?" ~ (querystring ~ "&" if querystring else "") %}
+<div class="list-pager" role="navigation" aria-label="列表分页">
+  <form class="lp-left" method="get" action="{{ action }}">
+    {% for key, value in filter_params.items() %}
+      {% if value %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endif %}
+    {% endfor %}
+    <span class="lp-total">共 <strong>{{ pager.total }}</strong> {{ noun }}</span>
+    <label class="lp-size">每页
+      <select name="page_size" aria-label="每页条数"
+              onchange="if(this.form.page){this.form.page.value='';}this.form.submit()">
+        {% for size in [10, 20, 50, 100] %}
+          <option value="{{ size }}" {% if size == pager.page_size %}selected{% endif %}>{{ size }}</option>
+        {% endfor %}
+      </select>条
+    </label>
+    {% if pager.pages > 1 %}
+    <span class="lp-jump">前往
+      <input type="number" name="page" min="1" max="{{ pager.pages }}"
+             placeholder="{{ pager.page }}" aria-label="跳转页码"> / {{ pager.pages }} 页
+      <button type="submit" class="lp-go">跳转</button>
+    </span>
+    {% endif %}
+  </form>
+
+  <div class="lp-pages">
+    {% if pager.has_prev %}
+      <a class="lp-icon" href="{{ base }}page=1&page_size={{ pager.page_size }}" aria-label="首页" title="首页">{{ icon('chevrons-left', 14) }}</a>
+      <a class="lp-icon" href="{{ base }}page={{ pager.page - 1 }}&page_size={{ pager.page_size }}" aria-label="上一页" title="上一页">{{ icon('arrow-left', 14) }}</a>
+    {% else %}
+      <span class="lp-icon is-disabled" aria-disabled="true" aria-label="首页" title="首页">{{ icon('chevrons-left', 14) }}</span>
+      <span class="lp-icon is-disabled" aria-disabled="true" aria-label="上一页" title="上一页">{{ icon('arrow-left', 14) }}</span>
+    {% endif %}
+
+    {% for item in pager.page_items %}
+      {% if item is none %}
+        <span class="lp-ellipsis">…</span>
+      {% elif item == pager.page %}
+        <span class="lp-num is-active" aria-current="page">{{ item }}</span>
+      {% else %}
+        <a class="lp-num" href="{{ base }}page={{ item }}&page_size={{ pager.page_size }}">{{ item }}</a>
+      {% endif %}
+    {% endfor %}
+
+    {% if pager.has_next %}
+      <a class="lp-icon" href="{{ base }}page={{ pager.page + 1 }}&page_size={{ pager.page_size }}" aria-label="下一页" title="下一页">{{ icon('arrow-right', 14) }}</a>
+      <a class="lp-icon" href="{{ base }}page={{ pager.pages }}&page_size={{ pager.page_size }}" aria-label="末页" title="末页">{{ icon('chevrons-right', 14) }}</a>
+    {% else %}
+      <span class="lp-icon is-disabled" aria-disabled="true" aria-label="下一页" title="下一页">{{ icon('arrow-right', 14) }}</span>
+      <span class="lp-icon is-disabled" aria-disabled="true" aria-label="末页" title="末页">{{ icon('chevrons-right', 14) }}</span>
+    {% endif %}
+  </div>
+</div>
+{% endmacro %}

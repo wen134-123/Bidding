@@ -5,6 +5,7 @@ import datetime as dt
 import re
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -81,6 +82,60 @@ BID_FIELDS = [
 _DATE_RE = re.compile(r"^(\d{4})(?:[-/.](\d{1,2}))?(?:[-/.](\d{1,2}))?$")
 
 
+def _norm_header(value: Any) -> str:
+    """表头归一化：去空白/星号、全角括号转半角，兼容模板微调与在线表格导出。"""
+    text = _text(value) or ""
+    return (
+        text.replace("＊", "*")
+        .replace("（", "(")
+        .replace("）", ")")
+        .replace(" ", "")
+        .replace("　", "")
+        .replace("\t", "")
+        .replace("*", "")
+    )
+
+
+_REQUIRED_HEADER_MARKERS = ("项目名称", "招标年份", "是否中标")
+_HEADER_SCAN_ROWS = 8
+
+
+def _scan_header(sheet) -> tuple[int, dict[str, int]] | None:
+    """在前若干行中寻找最像台账列名行的一行，返回 (行号, 归一化列名→列号)。"""
+    best: tuple[int, dict[str, int], int] | None = None
+    for row_no in range(1, min(sheet.max_row, _HEADER_SCAN_ROWS) + 1):
+        mapping: dict[str, int] = {}
+        for column in range(1, sheet.max_column + 1):
+            name = _norm_header(sheet.cell(row=row_no, column=column).value)
+            if name and name not in mapping:
+                mapping[name] = column
+        matched = sum(1 for header in HEADERS if _norm_header(header) in mapping)
+        has_required = all(marker in mapping for marker in _REQUIRED_HEADER_MARKERS)
+        if has_required and matched >= 6 and (best is None or matched > best[2]):
+            best = (row_no, mapping, matched)
+    if best is None:
+        return None
+    return best[0], best[1]
+
+
+def _resolve_ledger_sheet(workbook):
+    """优先标准表名；识别失败时扫描全部工作表（用户可能只导出了台账页，表名为 Sheet1）。"""
+    ordered = []
+    if SHEET_NAME in workbook.sheetnames:
+        ordered.append(workbook[SHEET_NAME])
+    ordered.extend(sheet for name, sheet in ((n, workbook[n]) for n in workbook.sheetnames)
+                   if name != SHEET_NAME)
+    for sheet in ordered:
+        found = _scan_header(sheet)
+        if found is not None:
+            return sheet, found[0], found[1]
+    names = "、".join(workbook.sheetnames) if workbook.sheetnames else "（空工作簿）"
+    raise ValueError(
+        "未识别到台账表头：请确认表中包含「项目名称」「招标年份」「是否中标」等列，"
+        f"且表头位于前 {_HEADER_SCAN_ROWS} 行。当前工作表：{names}"
+    )
+
+
 def _text(value: Any) -> str | None:
     if value is None:
         return None
@@ -132,6 +187,24 @@ def _date(value: Any) -> str | None:
     return f"{year}-{int(month):02d}-{int(day):02d}"
 
 
+def _notice_url(value: Any) -> tuple[str | None, str | None]:
+    text = _text(value)
+    if not text:
+        return None, None
+    candidate = text if re.match(r"^https?://", text, re.I) else f"https://{text}"
+    try:
+        parsed = urlparse(candidate)
+        host = (parsed.hostname or "").rstrip(".")
+        scheme = parsed.scheme.lower()
+    except ValueError:
+        host = ""
+        scheme = ""
+    is_public_host = "." in host or host == "localhost"
+    if scheme not in ("http", "https") or not is_public_host:
+        return None, "公示链接不是有效网址，已置空；本地文件路径请填入关联文件列"
+    return candidate, None
+
+
 @dataclass
 class ParsedRow:
     row_no: int
@@ -159,84 +232,92 @@ class ParsedWorkbook:
 
 def parse_workbook(path: str) -> ParsedWorkbook:
     workbook = openpyxl.load_workbook(path, data_only=True)
-    if SHEET_NAME not in workbook.sheetnames:
+    try:
+        sheet, header_row, header_index = _resolve_ledger_sheet(workbook)
+        normalized_present = set(header_index)
+        missing = [
+            name for name in HEADERS
+            if _norm_header(name) not in normalized_present
+            and name not in ("序号", "报价相对中标价偏差")
+        ]
+        result = ParsedWorkbook(missing_columns=missing)
+        data_start_row = header_row + 1
+
+        for row_no in range(data_start_row, sheet.max_row + 1):
+            def cell(name: str):
+                column = header_index.get(_norm_header(name))
+                return sheet.cell(row=row_no, column=column).value if column else None
+
+            project_name = _text(cell("项目名称*"))
+            if not project_name:
+                continue  # 项目名称为空的行忽略
+
+            parsed = ParsedRow(row_no=row_no)
+            parsed.data["project_name"] = project_name
+
+            year = _integer(cell("招标年份*"))
+            if year is None:
+                parsed.errors.append("招标年份无法解析")
+            parsed.data["year"] = year
+
+            for excel_name, field_name in TEXT_COLUMNS.items():
+                parsed.data[field_name] = _text(cell(excel_name))
+            for excel_name, field_name in NUMBER_COLUMNS.items():
+                parsed.data[field_name] = _number(cell(excel_name))
+            for excel_name, field_name in DATE_COLUMNS.items():
+                parsed.data[field_name] = _date(cell(excel_name))
+
+            parsed.data["rank"] = _integer(cell("排名"))
+
+            method = _text(cell("采购方式"))
+            if method and method not in config.PROCUREMENT_METHODS:
+                parsed.warnings.append(f"采购方式「{method}」不在下拉值内，已置空")
+                method = None
+            parsed.data["procurement_method"] = method
+
+            raw_result = _text(cell("是否中标*"))
+            if not raw_result:
+                parsed.errors.append("是否中标为空")
+                parsed.data["result"] = None
+            elif raw_result not in config.RESULT_VALUES:
+                parsed.errors.append(f"是否中标「{raw_result}」无法识别")
+                parsed.data["result"] = None
+            else:
+                parsed.data["result"] = config.RESULT_VALUES[raw_result]
+
+            source = _text(cell("数据来源"))
+            if not source:
+                parsed.data["data_source"] = "internal"
+            elif source == "公开公告":
+                parsed.data["data_source"] = "public"
+            elif source == "公司记录":
+                parsed.data["data_source"] = "internal"
+            else:
+                parsed.data["data_source"] = "internal"
+                parsed.warnings.append(f"数据来源「{source}」不在下拉值内，已按公司记录处理")
+
+            if parsed.data.get("our_price") is None and not parsed.data.get("price_note"):
+                parsed.warnings.append("我方报价与报价说明均为空，请后续补充")
+            notice_url, url_warning = _notice_url(parsed.data.get("notice_url"))
+            parsed.data["notice_url"] = notice_url
+            if url_warning:
+                parsed.warnings.append(url_warning)
+
+            for order in (1, 2, 3):
+                name = _text(cell(f"对手名称{order}"))
+                if not name:
+                    continue
+                parsed.competitors.append(
+                    {
+                        "sort_order": order,
+                        "name": name,
+                        "price": _number(cell(f"对手报价{order}(元)")),
+                        "score": _number(cell(f"对手得分{order}")),
+                    }
+                )
+            result.rows.append(parsed)
+    finally:
         workbook.close()
-        raise ValueError(f"工作簿缺少「{SHEET_NAME}」工作表")
-    sheet = workbook[SHEET_NAME]
-
-    header_index: dict[str, int] = {}
-    for column in range(1, sheet.max_column + 1):
-        name = _text(sheet.cell(row=HEADER_ROW, column=column).value)
-        if name:
-            header_index[name] = column
-    missing = [name for name in HEADERS if name not in header_index and name not in ("序号", "报价相对中标价偏差")]
-    result = ParsedWorkbook(missing_columns=missing)
-
-    for row_no in range(DATA_START_ROW, sheet.max_row + 1):
-        def cell(name: str):
-            column = header_index.get(name)
-            return sheet.cell(row=row_no, column=column).value if column else None
-
-        project_name = _text(cell("项目名称*"))
-        if not project_name:
-            continue  # 项目名称为空的行忽略
-
-        parsed = ParsedRow(row_no=row_no)
-        parsed.data["project_name"] = project_name
-
-        year = _integer(cell("招标年份*"))
-        if year is None:
-            parsed.errors.append("招标年份无法解析")
-        parsed.data["year"] = year
-
-        for excel_name, field_name in TEXT_COLUMNS.items():
-            parsed.data[field_name] = _text(cell(excel_name))
-        for excel_name, field_name in NUMBER_COLUMNS.items():
-            parsed.data[field_name] = _number(cell(excel_name))
-        for excel_name, field_name in DATE_COLUMNS.items():
-            parsed.data[field_name] = _date(cell(excel_name))
-
-        parsed.data["rank"] = _integer(cell("排名"))
-
-        method = _text(cell("采购方式"))
-        if method and method not in config.PROCUREMENT_METHODS:
-            parsed.warnings.append(f"采购方式「{method}」不在下拉值内，已置空")
-            method = None
-        parsed.data["procurement_method"] = method
-
-        raw_result = _text(cell("是否中标*"))
-        if not raw_result:
-            parsed.errors.append("是否中标为空")
-            parsed.data["result"] = None
-        elif raw_result not in config.RESULT_VALUES:
-            parsed.errors.append(f"是否中标「{raw_result}」无法识别")
-            parsed.data["result"] = None
-        else:
-            parsed.data["result"] = config.RESULT_VALUES[raw_result]
-
-        source = _text(cell("数据来源"))
-        parsed.data["data_source"] = "public" if source == "公开公告" else "internal"
-
-        if parsed.data.get("our_price") is None and not parsed.data.get("price_note"):
-            parsed.warnings.append("我方报价与报价说明均为空，请后续补充")
-        if parsed.data.get("notice_url"):
-            parsed.data["notice_url"] = parsed.data["notice_url"].strip()
-
-        for order in (1, 2, 3):
-            name = _text(cell(f"对手名称{order}"))
-            if not name:
-                continue
-            parsed.competitors.append(
-                {
-                    "sort_order": order,
-                    "name": name,
-                    "price": _number(cell(f"对手报价{order}(元)")),
-                    "score": _number(cell(f"对手得分{order}")),
-                }
-            )
-        result.rows.append(parsed)
-
-    workbook.close()
     return result
 
 
@@ -292,8 +373,9 @@ def _insert_bid(conn, data: dict, competitors: list[dict], user_id: int | None) 
     values = dict(data)
     values["created_by"] = user_id
     values["updated_by"] = user_id
-    columns = BID_FIELDS + ["created_by", "updated_by", "created_at", "updated_at"]
-    payload = [values.get(key) for key in BID_FIELDS] + [user_id, user_id, ts, ts]
+    ledger_seq = db.next_bid_ledger_seq(conn)
+    columns = ["ledger_seq"] + BID_FIELDS + ["created_by", "updated_by", "created_at", "updated_at"]
+    payload = [ledger_seq] + [values.get(key) for key in BID_FIELDS] + [user_id, user_id, ts, ts]
     placeholders = ",".join("?" for _ in columns)
     cursor = conn.execute(
         f"INSERT INTO bids({', '.join(columns)}) VALUES ({placeholders})", payload
@@ -323,28 +405,61 @@ def _replace_competitors(conn, bid_id: int, competitors: list[dict]) -> None:
         )
 
 
-def apply_import(conn, plan: ImportPlan, user_id: int | None) -> dict:
+def iter_import(conn, plan: ImportPlan, user_id: int | None):
+    """逐行写入并产出进度事件，供流式导入接口推送实时进度。"""
     counts = {"inserted": 0, "updated": 0, "skipped": len(plan.skips), "failed": 0}
     failures: list[dict] = []
+    total = len(plan.inserts) + len(plan.updates)
+    done = 0
+    yield {"type": "start", "total": total, "counts": dict(counts)}
+
+    def _record_failure(row_no: int, reason: str) -> None:
+        counts["failed"] += 1
+        failures.append({"row": row_no, "reason": reason})
+
     for row in plan.inserts:
+        action = "inserted"
         try:
             _insert_bid(conn, row.data, row.competitors, user_id)
             conn.commit()
             counts["inserted"] += 1
         except Exception as exc:  # noqa: BLE001 - 单行失败继续导入
             conn.rollback()
-            counts["failed"] += 1
-            failures.append({"row": row.row_no, "reason": str(exc)})
+            action = "failed"
+            _record_failure(row.row_no, str(exc))
+        done += 1
+        yield {
+            "type": "progress", "done": done, "total": total,
+            "row": row.row_no, "project": row.data.get("project_name"),
+            "action": action, "counts": dict(counts),
+        }
+
     for bid_id, row in plan.updates:
+        action = "updated"
         try:
             _update_bid(conn, bid_id, row.data, row.competitors, user_id)
             conn.commit()
             counts["updated"] += 1
         except Exception as exc:  # noqa: BLE001
             conn.rollback()
-            counts["failed"] += 1
-            failures.append({"row": row.row_no, "reason": str(exc)})
-    return {"counts": counts, "failures": failures}
+            action = "failed"
+            _record_failure(row.row_no, str(exc))
+        done += 1
+        yield {
+            "type": "progress", "done": done, "total": total,
+            "row": row.row_no, "project": row.data.get("project_name"),
+            "action": action, "counts": dict(counts),
+        }
+
+    yield {"type": "done", "counts": counts, "failures": failures}
+
+
+def apply_import(conn, plan: ImportPlan, user_id: int | None) -> dict:
+    outcome = {"counts": {"inserted": 0, "updated": 0, "skipped": 0, "failed": 0}, "failures": []}
+    for event in iter_import(conn, plan, user_id):
+        if event["type"] == "done":
+            outcome = {"counts": event["counts"], "failures": event["failures"]}
+    return outcome
 
 
 # ---------- 导出 ----------
@@ -385,7 +500,7 @@ def export_workbook(rows: list[dict]) -> openpyxl.Workbook:
             except (TypeError, ValueError, ZeroDivisionError):
                 deviation = None
         values = [
-            offset + 1,
+            bid.get("ledger_seq") if bid.get("ledger_seq") is not None else offset + 1,
             bid.get("project_name"),
             bid.get("year"),
             bid.get("industry"),

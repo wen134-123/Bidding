@@ -1,10 +1,13 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
 {% block title %}审计日志{% endblock %}
+{% block body_class %}kb-app{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div><h1>审计日志</h1><p class="page-subtitle">追踪关键业务数据与账号权限的变更记录。</p></div>
-  <div class="actions"><a class="btn" href="/admin/users">{{ icon('arrow-left') }}返回用户管理</a></div>
+  <div class="head-title">
+    <a class="head-back" href="/admin/users" data-smart-back title="返回用户管理" aria-label="返回用户管理">{{ icon('arrow-left', 20) }}</a>
+    <div><h1>审计日志</h1><p class="page-subtitle">追踪关键业务数据与账号权限的变更记录。</p></div>
+  </div>
 </div>
 <nav class="subnav" aria-label="管理功能">
   <a href="/admin/users">用户与权限</a>

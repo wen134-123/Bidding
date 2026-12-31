@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
+{% from "_list_pager.html" import list_pager %}
 {% block title %}文件库{% endblock %}
+{% block body_class %}kb-list{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -9,7 +11,6 @@
   </div>
   <div class="actions">
     <a class="btn" href="/search">{{ icon('search') }}检索文件内容</a>
-    {% if can_edit %}<a class="btn primary" href="#upload">{{ icon('upload') }}上传文件</a>{% endif %}
   </div>
 </div>
 
@@ -69,6 +70,21 @@
   </div>
 </form>
 
+{% if can_purge and pending_count %}
+<div class="bulk-action-bar">
+  <span><strong>{{ pending_count }}</strong> 个文件处于排队或解析中。若后台解析未运行，可强制清空；将同时删除原文件、分片、向量与处理记录，且不可恢复。</span>
+  <form method="post" action="/files/purge-pending" class="inline"
+        data-confirm
+        data-confirm-title="强制清空未完成文件"
+        data-confirm-message="将永久删除全部 {{ pending_count }} 个未完成文件及其分片、向量和处理记录，此操作不可恢复。"
+        data-confirm-ok="全部永久删除">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="btn danger" type="submit">强制清空未完成文件</button>
+  </form>
+</div>
+{% endif %}
+
+<div class="list-stage">
 <div class="table-wrap">
   <table class="table" id="file-table">
     <thead>
@@ -97,19 +113,21 @@
       </td>
       <td class="progress-cell">
         {% set percent = 0 %}
-        {% if file.pages_total %}{% set percent = (file.pages_done or 0) / file.pages_total * 100 %}
-        {% elif file.chunks_total %}{% set percent = (file.chunks_indexed or 0) / file.chunks_total * 100 %}{% endif %}
+        {% set indexable_total = (file.chunks_total or 0) - (file.chunks_evidence or 0) %}
+        {% if file.status == 'indexed' %}{% set percent = 100 %}
+        {% elif file.pages_total %}{% set percent = (file.pages_done or 0) / file.pages_total * 100 %}
+        {% elif indexable_total > 0 %}{% set percent = (file.chunks_indexed or 0) / indexable_total * 100 %}{% endif %}
         <div class="progress-label">
           <span class="progress-text">
-            {% if file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
-            {% elif file.chunks_total %}索引 {{ file.chunks_indexed or 0 }}/{{ file.chunks_total }} 片段
-            {% elif file.status == 'indexed' %}处理完成
+            {% if file.status == 'indexed' %}索引完成
+            {% elif file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
+            {% elif indexable_total > 0 %}索引 {{ file.chunks_indexed or 0 }}/{{ indexable_total }} 片段
             {% elif non_terminal %}等待处理
             {% else %}—{% endif %}
           </span>
-          <span class="progress-percent">{{ '%.0f'|format(percent) ~ '%' if file.pages_total or file.chunks_total else '' }}</span>
+          <span class="progress-percent">{{ '%.0f'|format(percent) ~ '%' if file.status == 'indexed' or file.pages_total or indexable_total > 0 else '' }}</span>
         </div>
-        <div class="progress-track"><div class="progress-bar {{ 'done' if file.status == 'indexed' else ('failed' if file.status == 'failed' else ('indeterminate' if non_terminal and not file.pages_total and not file.chunks_total else '')) }}" style="width: {{ 100 if file.status == 'indexed' and not file.pages_total and not file.chunks_total else percent }}%;"></div></div>
+        <div class="progress-track"><div class="progress-bar {{ 'done' if file.status == 'indexed' else ('failed' if file.status == 'failed' else ('indeterminate' if non_terminal and not file.pages_total and not file.chunks_total else '')) }}" style="width: {{ percent }}%;"></div></div>
       </td>
       <td>
         <div class="count-stack">
@@ -122,22 +140,26 @@
       <td class="muted nowrap">{{ file.created_at|dt }}</td>
       <td class="actions-col">
         <div class="row-actions">
-          <a class="icon-button subtle" href="/files/{{ file.id }}" title="查看详情" aria-label="查看 {{ file.original_name }}">{{ icon('chevron-right', 16) }}</a>
           {% if can_edit and file.can_reprocess %}
           <form method="post" action="/files/{{ file.id }}/reprocess" class="inline"
-                onsubmit="return confirm('重新处理会删除已有片段与向量，确认继续？');">
+                data-confirm
+                data-confirm-title="重新处理文件"
+                data-confirm-message="将清除该文件已生成的片段、索引和向量，并重新加入解析队列；原始文件保留。是否继续？"
+                data-confirm-ok="重新处理">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="link reprocess-button" type="submit"
-              {% if file.status not in ('uploaded', 'queued', 'parsing', 'chunking', 'embedding', 'failed') %}disabled{% endif %}>
-              重处理
-            </button>
+            <button class="link reprocess-button" type="submit">重处理</button>
           </form>
           {% endif %}
           {% if can_edit and file.can_delete %}
           <form method="post" action="/files/{{ file.id }}/delete" class="inline"
-                onsubmit="return confirm('确认删除该文件？片段与向量会一起删除。');">
+                data-confirm
+                data-confirm-title="删除文件"
+                data-confirm-message="确认删除“{{ file.original_name }}”？原文件、解析片段与向量会一起永久删除。"
+                data-confirm-ok="确认删除">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button class="link danger" type="submit">删除</button>
+            <button class="link danger" type="submit" title="删除文件">
+              {{ icon('trash', 13) }}删除
+            </button>
           </form>
           {% endif %}
         </div>
@@ -145,13 +167,18 @@
     </tr>
     {% else %}
     <tr><td colspan="9" class="empty-inline">
+      {% if filters.q or filters.status or filters.doc_type or filters.processing %}
       <div style="margin-bottom:6px;">没有符合条件的文件</div>
-      {% if filters.q or filters.status or filters.doc_type or filters.processing %}<a href="/files">清空筛选条件</a>
-      {% elif can_edit %}<a href="#upload">上传第一份文件</a>{% endif %}
+      <a href="/files">清空筛选条件</a>
+      {% else %}
+      <div>暂无文件，请使用上方上传区选择或拖入文件。</div>
+      {% endif %}
     </td></tr>
     {% endfor %}
     </tbody>
   </table>
+</div>
+{{ list_pager(pager, '/files', querystring, filter_params, '个文件') }}
 </div>
 
 <script>
@@ -165,6 +192,7 @@
   var statusLine = document.getElementById('upload-status');
   var uploadButton = document.getElementById('upload-button');
   var selectedFiles = [];
+  var uploading = false;
   var allowed = /\.(pdf|docx|doc|xls|xlsx|png|jpg|jpeg)$/i;
   var maxBytes = {{ max_upload_mb }} * 1024 * 1024;
 
@@ -188,9 +216,22 @@
       var state = document.createElement('span');
       state.className = 'file-state';
       state.id = 'selected-state-' + index;
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'file-remove icon-button subtle';
+      remove.title = '移除该文件';
+      remove.setAttribute('aria-label', '移除 ' + file.name);
+      remove.innerHTML = '<svg class="icon" width="15" height="15" aria-hidden="true"><use href="#icon-x"></use></svg>';
+      remove.addEventListener('click', function () {
+        if (uploading) { return; }
+        selectedFiles.splice(index, 1);
+        statusLine.textContent = '';
+        renderSelected();
+      });
       li.appendChild(name);
       li.appendChild(size);
       li.appendChild(state);
+      li.appendChild(remove);
       selectedList.appendChild(li);
     });
   }
@@ -258,6 +299,7 @@
         if (file.size > maxBytes) { statusLine.textContent = file.name + ' 超过 ' + {{ max_upload_mb }} + 'MB 上限'; return; }
       }
       var docType = document.getElementById('doc-type').value;
+      uploading = true;
       uploadButton.disabled = true;
       uploadButton.classList.add('loading');
       var uploaded = 0;
@@ -274,6 +316,7 @@
         } catch (err) {
           if (state) { state.textContent = '上传失败：' + err.message; state.classList.add('error'); }
           statusLine.textContent = '已上传 ' + uploaded + ' 个，后续文件未上传。';
+          uploading = false;
           uploadButton.disabled = false;
           uploadButton.classList.remove('loading');
           return;
@@ -295,13 +338,14 @@
   var timer = setInterval(refresh, 2000);
 
   function progress(item) {
+    if (item.status === 'indexed') { return { text: '索引完成', percent: 100 }; }
     if (item.pages_total) {
       return { text: '解析 ' + (item.pages_done || 0) + '/' + item.pages_total + ' 页', percent: item.pages_done / item.pages_total * 100 };
     }
-    if (item.chunks_total) {
-      return { text: '索引 ' + (item.chunks_indexed || 0) + '/' + item.chunks_total + ' 片段', percent: item.chunks_indexed / item.chunks_total * 100 };
+    var indexableTotal = (item.chunks_total || 0) - (item.chunks_evidence || 0);
+    if (indexableTotal > 0) {
+      return { text: '索引 ' + (item.chunks_indexed || 0) + '/' + indexableTotal + ' 片段', percent: item.chunks_indexed / indexableTotal * 100 };
     }
-    if (item.status === 'indexed') { return { text: '处理完成', percent: 100 }; }
     if (NON_TERMINAL.indexOf(item.status) >= 0) { return { text: '等待处理', percent: 0 }; }
     return { text: '—', percent: 0 };
   }
@@ -328,14 +372,12 @@
         var progressPercent = row.querySelector('.progress-percent');
         var bar = row.querySelector('.progress-bar');
         progressText.textContent = p.text;
-        progressPercent.textContent = (item.pages_total || item.chunks_total) ? Math.round(p.percent) + '%' : '';
+        progressPercent.textContent = (item.status === 'indexed' || item.pages_total || item.chunks_total) ? Math.round(p.percent) + '%' : '';
         bar.style.width = p.percent + '%';
         bar.className = 'progress-bar' + (item.status === 'indexed' ? ' done' : item.status === 'failed' ? ' failed' : pending && !item.pages_total && !item.chunks_total ? ' indeterminate' : '');
         row.querySelector('.count-indexed').textContent = item.chunks_indexed || 0;
         row.querySelector('.count-evidence').textContent = item.chunks_evidence || 0;
         row.querySelector('.count-duplicate').textContent = item.chunks_duplicate || 0;
-        var reprocess = row.querySelector('.reprocess-button');
-        if (reprocess) { reprocess.disabled = !(pending || item.status === 'failed'); }
       });
       if (!stillPending) { clearInterval(timer); }
     } catch (err) {

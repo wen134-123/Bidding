@@ -34,6 +34,162 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def _index_names(conn: sqlite3.Connection, table: str) -> list[str]:
+    """显式命名索引（sqlite 自动索引 sql 为 NULL，随表一起删除，不能也无需 DROP）。"""
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+            (table,),
+        )
+    ]
+
+
+def _common_columns(conn: sqlite3.Connection, old_table: str, new_table: str) -> list[str]:
+    old_cols = {row[1] for row in conn.execute(f'PRAGMA table_info("{old_table}")')}
+    new_cols = [row[1] for row in conn.execute(f'PRAGMA table_info("{new_table}")')]
+    return [name for name in new_cols if name in old_cols]
+
+
+def _copy_rows(conn: sqlite3.Connection, old_table: str, new_table: str) -> None:
+    columns = _common_columns(conn, old_table, new_table)
+    quoted = ", ".join(f'"{name}"' for name in columns)
+    conn.execute(
+        f'INSERT INTO "{new_table}" ({quoted}) SELECT {quoted} FROM "{old_table}"'
+    )
+
+
+def _rebuild_table(
+    conn: sqlite3.Connection,
+    schema_sql: str,
+    table: str,
+    old_suffix: str = "_old",
+) -> None:
+    """在关闭外键改写的前提下重建单表并搬移数据。
+
+    必须设置 legacy_alter_table=ON：否则 ALTER TABLE RENAME 会把引用该表的
+    子表外键/视图一并改写到临时表名，删除临时表后子表外键将指向不存在的表。
+    """
+    old_table = f"{table}{old_suffix}"
+    conn.execute(f'ALTER TABLE "{table}" RENAME TO "{old_table}"')
+    for index_name in _index_names(conn, old_table):
+        conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+    # schema 中 CREATE TABLE/INDEX 均为 IF NOT EXISTS，只会补建被改名的表及其索引
+    conn.executescript(schema_sql)
+    _copy_rows(conn, old_table, table)
+    conn.execute(f'DROP TABLE "{old_table}"')
+
+
+def _migrate_bids_abandon_result(conn: sqlite3.Connection, schema_sql: str) -> None:
+    """旧库 bids.result 的 CHECK 不含 abandon（放弃），SQLite 需重建表迁移。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='bids'"
+    ).fetchone()
+    if row is None or "abandon" in (row["sql"] or ""):
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        _rebuild_table(conn, schema_sql, "bids")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
+def _ensure_bid_ledger_seq(conn: sqlite3.Connection) -> None:
+    """补齐台账稳定序号；存量数据按 id 顺序回填，之后只补空值。"""
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bids'"
+    ).fetchone()
+    if row is None:
+        return
+
+    columns = {item[1] for item in conn.execute('PRAGMA table_info("bids")')}
+    newly_added = "ledger_seq" not in columns
+    if newly_added:
+        conn.execute("ALTER TABLE bids ADD COLUMN ledger_seq INTEGER")
+
+    if newly_added:
+        bid_ids = [
+            item[0]
+            for item in conn.execute("SELECT id FROM bids ORDER BY id").fetchall()
+        ]
+        for sequence, bid_id in enumerate(bid_ids, start=1):
+            conn.execute(
+                "UPDATE bids SET ledger_seq = ? WHERE id = ?", (sequence, bid_id)
+            )
+        return
+
+    next_sequence = conn.execute(
+        "SELECT COALESCE(MAX(ledger_seq), 0) + 1 FROM bids"
+    ).fetchone()[0]
+    missing_ids = [
+        item[0]
+        for item in conn.execute(
+            "SELECT id FROM bids WHERE ledger_seq IS NULL ORDER BY id"
+        ).fetchall()
+    ]
+    for bid_id in missing_ids:
+        conn.execute(
+            "UPDATE bids SET ledger_seq = ? WHERE id = ?", (next_sequence, bid_id)
+        )
+        next_sequence += 1
+
+
+def _repair_rewritten_bids_foreign_keys(conn: sqlite3.Connection, schema_sql: str) -> None:
+    """修复早期迁移缺陷：子表外键被 RENAME 改写成 bids_old（该临时表已删除）。
+
+    检测建表 SQL 中残留 bids_old 引用的业务子表，按最新 schema 重建并保留数据。
+    """
+    broken = [
+        row[0]
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master "
+            "WHERE type='table' AND sql LIKE '%bids_old%' "
+            "AND name NOT LIKE '%\\_old' ESCAPE '\\'"
+        )
+    ]
+    if not broken:
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    suffix = "_fkrepair_old"
+    try:
+        for table in broken:
+            old_table = f"{table}{suffix}"
+            conn.execute(f'ALTER TABLE "{table}" RENAME TO "{old_table}"')
+            for index_name in _index_names(conn, old_table):
+                conn.execute(f"DROP INDEX IF EXISTS {index_name}")
+        # 统一改名后一次性补建所有缺失表与索引
+        conn.executescript(schema_sql)
+        for table in broken:
+            _copy_rows(conn, f"{table}{suffix}", table)
+            conn.execute(f'DROP TABLE "{table}{suffix}"')
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+    violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if violations:
+        # 不阻断启动，但记录到日志便于排查
+        import logging
+
+        logging.getLogger("kb").warning("foreign_key_check 发现 %d 条异常", len(violations))
+
+
 def init_db(conn: sqlite3.Connection | None = None) -> None:
     """首次启动自动建表，并写入默认配置。"""
     own = conn is None
@@ -41,11 +197,22 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
         conn = connect()
     try:
         sql = SCHEMA_PATH.read_text(encoding="utf-8").replace("{{EMBED_DIM}}", str(config.EMBED_DIM))
+        # 必须先补列再执行 schema：旧库尚没有 ledger_seq 时，后续唯一索引才能创建。
+        _ensure_bid_ledger_seq(conn)
         conn.executescript(sql)
+        _migrate_bids_abandon_result(conn, sql)
+        _repair_rewritten_bids_foreign_keys(conn, sql)
+        _ensure_bid_ledger_seq(conn)
         for key, value in config.DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (key, value)
             )
+        # 旧版本默认单文件上限 100MB，按用户要求提升到 600MB；
+        # 仅迁移仍停留在旧默认值的库，管理员手动设置过的其他值保持不变。
+        conn.execute(
+            "UPDATE settings SET value = '600' "
+            "WHERE key = 'max_upload_mb' AND value = '100'"
+        )
         conn.commit()
     finally:
         if own:
@@ -55,6 +222,13 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
 def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     return row["value"] if row else default
+
+
+def next_bid_ledger_seq(conn: sqlite3.Connection) -> int:
+    """返回下一个台账序号；调用方需在同一写事务中完成插入。"""
+    return int(
+        conn.execute("SELECT COALESCE(MAX(ledger_seq), 0) + 1 FROM bids").fetchone()[0]
+    )
 
 
 def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:

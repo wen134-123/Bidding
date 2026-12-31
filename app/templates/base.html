@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#146c57">
   <title>{% block title %}首页{% endblock %} · 投标知识库平台</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/style.css?v=20261217-2">
-  <script src="/static/app.js?v=20261217-2" defer></script>
+  <link rel="stylesheet" href="/static/style.css?v=20261231-20">
+  <script src="/static/app.js?v=20261231-20" defer></script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
 <a class="skip-link" href="#main-content">跳到主要内容</a>
@@ -23,6 +23,8 @@
   <symbol id="icon-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5M12 15V3"/></symbol>
   <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7M19 12H5"/></symbol>
   <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"/></symbol>
+  <symbol id="icon-chevrons-left" viewBox="0 0 24 24"><path d="m11 17-5-5 5-5M18 17l-5-5 5-5"/></symbol>
+  <symbol id="icon-chevrons-right" viewBox="0 0 24 24"><path d="m13 17 5-5-5-5M6 17l5-5-5-5"/></symbol>
   <symbol id="icon-refresh" viewBox="0 0 24 24"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></symbol>
   <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></symbol>
   <symbol id="icon-external" viewBox="0 0 24 24"><path d="M15 3h6v6M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></symbol>
@@ -75,10 +77,24 @@
 </header>
 {% endif %}
 <main class="container" id="main-content">
-  {% if msg %}<div class="flash ok" role="status"><svg class="icon" width="17" height="17"><use href="#icon-check"></use></svg><span>{{ msg }}</span><button type="button" class="flash-close" aria-label="关闭提示"><svg class="icon" width="15" height="15"><use href="#icon-x"></use></svg></button></div>{% endif %}
+  {% if msg %}<div class="flash ok flash-floating" role="status"><svg class="icon" width="16" height="16"><use href="#icon-check"></use></svg><span>{{ msg }}</span><button type="button" class="flash-close" aria-label="关闭提示"><svg class="icon" width="14" height="14"><use href="#icon-x"></use></svg></button></div>{% endif %}
   {% if err %}<div class="flash error" role="alert"><svg class="icon" width="17" height="17"><use href="#icon-alert"></use></svg><span>{{ err }}</span><button type="button" class="flash-close" aria-label="关闭提示"><svg class="icon" width="15" height="15"><use href="#icon-x"></use></svg></button></div>{% endif %}
   {% block content %}{% endblock %}
 </main>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<div class="confirm-modal" id="kb-confirm-modal" hidden>
+  <div class="confirm-mask" data-confirm-cancel></div>
+  <div class="confirm-dialog" role="alertdialog" aria-modal="true"
+       aria-labelledby="kb-confirm-title" aria-describedby="kb-confirm-message">
+    <div class="confirm-icon"><svg class="icon" width="21" height="21"><use href="#icon-alert"></use></svg></div>
+    <h3 id="kb-confirm-title">确认删除？</h3>
+    <p id="kb-confirm-message">删除后不可恢复。</p>
+    <div class="confirm-actions">
+      <button type="button" class="btn ghost" data-confirm-cancel>取消</button>
+      <button type="button" class="btn danger" id="kb-confirm-ok">确认删除</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>

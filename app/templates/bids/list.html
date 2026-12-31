@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
+{% from "_list_pager.html" import list_pager %}
 {% block title %}投标台账{% endblock %}
+{% block body_class %}kb-list{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
@@ -47,11 +49,12 @@
   </div>
 </form>
 
+<div class="list-stage">
 <div class="table-wrap">
   <table class="table">
     <thead>
     <tr>
-      <th class="num">序号</th>
+      <th class="num" title="稳定台账序号，不随筛选和分页变化">序号</th>
       <th>项目名称</th>
       <th class="num">年份</th>
       <th>采购人</th>
@@ -69,7 +72,7 @@
     <tbody>
     {% for bid in items %}
     <tr class="{{ 'row-void' if bid.result == 'void' else '' }} {{ 'row-public' if bid.data_source == 'public' else '' }}">
-      <td class="num muted">{{ (pager.page - 1) * pager.page_size + loop.index }}</td>
+      <td class="num muted">#{{ bid.ledger_seq if bid.ledger_seq is not none else bid.id }}</td>
       <td style="min-width: 240px; max-width: 380px;">
         <a class="project-link" href="/bids/{{ bid.id }}" title="{{ bid.project_name }}">{{ bid.project_name }}</a>
         {% if bid.notice_url %}<a href="{{ bid.notice_url }}" target="_blank" rel="noreferrer" class="cell-sub" style="display:inline-flex;align-items:center;gap:3px;">公示链接 {{ icon('external', 10) }}</a>{% endif %}
@@ -88,7 +91,21 @@
       <td class="num">{{ bid.rank if bid.rank is not none else '—' }}</td>
       <td class="nowrap muted">{{ '公开公告' if bid.data_source == 'public' else '公司记录' }}</td>
       <td class="muted nowrap">{{ bid.updated_at|dt }}</td>
-      <td class="actions-col"><a class="icon-button subtle" href="/bids/{{ bid.id }}" title="查看台账" aria-label="查看 {{ bid.project_name }}">{{ icon('chevron-right', 16) }}</a></td>
+      <td class="actions-col">
+        <div class="row-actions">
+          {% if user and user.role == 'admin' %}
+          <form method="post" action="/bids/{{ bid.id }}/delete" class="inline"
+                data-confirm
+                data-confirm-title="删除投标台账"
+                data-confirm-message="确认删除台账“{{ bid.project_name }}”？对手报价等关联记录会一并删除，操作不可恢复。"
+                data-confirm-ok="确认删除">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="icon-button subtle danger" title="删除台账"
+                    aria-label="删除台账 {{ bid.project_name }}">{{ icon('trash', 15) }}</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
     </tr>
     {% else %}
     <tr><td colspan="13" class="empty-inline">
@@ -100,12 +117,6 @@
     </tbody>
   </table>
 </div>
-
-<div class="pager">
-  <span class="pager-info">共 {{ pager.total }} 条 · 每页 {{ pager.page_size }} 条</span>
-  {% set base = '/bids?' + (querystring + '&' if querystring else '') %}
-  {% if pager.has_prev %}<a class="btn small" href="{{ base }}page={{ pager.page - 1 }}">{{ icon('arrow-left', 13) }}上一页</a>{% endif %}
-  <span class="muted nowrap">第 {{ pager.page }} / {{ pager.pages }} 页</span>
-  {% if pager.has_next %}<a class="btn small" href="{{ base }}page={{ pager.page + 1 }}">下一页{{ icon('arrow-right', 13) }}</a>{% endif %}
+{{ list_pager(pager, '/bids', querystring, filters) }}
 </div>
 {% endblock %}

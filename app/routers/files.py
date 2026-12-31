@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 from pathlib import Path
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -43,8 +44,26 @@ def _can_reprocess(user: dict, row) -> bool:
 
 
 def _delete_file(conn, row) -> None:
-    worker.purge_file_chunks(conn, row["id"])
-    conn.execute("DELETE FROM files WHERE id = ?", (row["id"],))
+    file_id = row["id"]
+    # 处理任务与业务预留表引用先清理，避免外键阻止删除；
+    # persons/performances 是业务记录，仅解除文件指针，不删除业务数据。
+    conn.execute("DELETE FROM jobs WHERE file_id = ?", (file_id,))
+    conn.execute(
+        "UPDATE persons SET scan_file_id = NULL, scan_page_no = NULL WHERE scan_file_id = ?",
+        (file_id,),
+    )
+    conn.execute(
+        "UPDATE performances SET contract_file_id = NULL, contract_pages = NULL "
+        "WHERE contract_file_id = ?",
+        (file_id,),
+    )
+    conn.execute(
+        "UPDATE performances SET acceptance_file_id = NULL, acceptance_pages = NULL "
+        "WHERE acceptance_file_id = ?",
+        (file_id,),
+    )
+    worker.purge_file_chunks(conn, file_id)
+    conn.execute("DELETE FROM files WHERE id = ?", (file_id,))
     conn.commit()
     path = config.files_dir() / row["stored_name"]
     try:
@@ -92,22 +111,49 @@ def files_page(request: Request):
         where.append(f"status IN ({placeholders})")
         params.extend(sorted(NON_TERMINAL))
     clause = (" WHERE " + " AND ".join(where)) if where else ""
-    rows = conn.execute(f"SELECT * FROM files{clause} ORDER BY id DESC LIMIT 500", params).fetchall()
+    total = conn.execute(f"SELECT COUNT(*) FROM files{clause}", params).fetchone()[0]
+    page, page_size = web.parse_pagination(request)
+    pager = web.paginate(total, page, page_size)
+    rows = conn.execute(
+        f"SELECT * FROM files{clause} ORDER BY id DESC LIMIT ? OFFSET ?",
+        params + [page_size, (pager["page"] - 1) * page_size],
+    ).fetchall()
     items = []
     for row in rows:
         item = _file_dict(conn, row)
         item["can_reprocess"] = _can_reprocess(user, row)
         item["can_delete"] = _can_delete(user, row)
         items.append(item)
+    filter_params = {
+        key: value
+        for key, value in {
+            "status": status,
+            "doc_type": doc_type,
+            "q": q,
+            "processing": "1" if processing and not status else "",
+        }.items()
+        if value
+    }
+    querystring = urlencode(filter_params)
+    pending_placeholders = ",".join("?" for _ in NON_TERMINAL)
+    pending_count = conn.execute(
+        f"SELECT COUNT(*) FROM files WHERE status IN ({pending_placeholders})",
+        tuple(sorted(NON_TERMINAL)),
+    ).fetchone()[0]
     return web.render(
         request,
         "files/list.html",
         {
             "items": items,
+            "pager": pager,
+            "filter_params": filter_params,
+            "querystring": querystring,
             "filters": {"status": status, "doc_type": doc_type, "q": q, "processing": processing},
             "doc_types": config.DOC_TYPES,
-            "max_upload_mb": db.get_int_setting(conn, "max_upload_mb", 100),
+            "max_upload_mb": db.get_int_setting(conn, "max_upload_mb", 600),
             "can_edit": auth.can_edit(user),
+            "can_purge": user["role"] == "admin",
+            "pending_count": pending_count,
             "has_pending": any(item["status"] in NON_TERMINAL for item in items),
         },
         active="files",
@@ -179,7 +225,29 @@ async def file_delete_page(request: Request, file_id: int):
     auth.audit(conn, user["id"], "file_delete", "file", file_id,
                f'{{"name": "{row["original_name"]}"}}')
     conn.commit()
-    return web.redirect("/files?msg=已删除")
+    return web.redirect("/files?msg=已永久删除")
+
+
+@router.post("/files/purge-pending")
+async def file_purge_pending_page(request: Request):
+    user = auth.require_role("admin")(request)
+    conn = request.state.db
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    placeholders = ",".join("?" for _ in NON_TERMINAL)
+    rows = conn.execute(
+        f"SELECT * FROM files WHERE status IN ({placeholders}) ORDER BY id",
+        tuple(sorted(NON_TERMINAL)),
+    ).fetchall()
+    for row in rows:
+        _delete_file(conn, row)
+    if rows:
+        auth.audit(
+            conn, user["id"], "file_purge_pending", "file", None,
+            f'{{"count": {len(rows)}}}',
+        )
+        conn.commit()
+    return web.redirect(f"/files?msg=已强制永久删除 {len(rows)} 个未完成文件")
 
 
 @router.get("/files/{file_id}/raw")
@@ -260,7 +328,7 @@ async def api_upload(
             detail={"code": "validation_failed", "fields": {"doc_type": "文件类型不合法"}},
         )
 
-    max_mb = db.get_int_setting(conn, "max_upload_mb", 100)
+    max_mb = db.get_int_setting(conn, "max_upload_mb", 600)
     limit = max_mb * 1024 * 1024
     stored_name = f"{secrets.token_hex(16)}.{ext}"
     target = config.files_dir() / stored_name

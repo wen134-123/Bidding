@@ -6,15 +6,25 @@ import json
 import re
 import secrets
 import shutil
+import zipfile
 from pathlib import Path
 from urllib.parse import urlencode
 
+import openpyxl
 from fastapi import APIRouter, Form, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 
 from .. import auth, config, db, importer, web
 
 router = APIRouter()
+
+# Excel 上传后可预期的解析类错误：给用户明确提示，而不是 500
+EXCEL_PARSE_ERRORS = (
+    ValueError,
+    OSError,
+    zipfile.BadZipFile,
+    openpyxl.utils.exceptions.InvalidFileException,
+)
 
 TEXT_FIELDS = [
     "industry", "region", "purchaser", "procurement_method", "notice_date", "deadline_date",
@@ -168,8 +178,9 @@ def _save_bid(conn, data: dict, competitor_rows: list[dict], user_id: int | None
     ts = db.now_iso()
     values = {key: data.get(key) for key in fields}
     if bid_id is None:
-        columns = fields + ["created_by", "updated_by", "created_at", "updated_at"]
-        payload = [values[key] for key in fields] + [user_id, user_id, ts, ts]
+        ledger_seq = db.next_bid_ledger_seq(conn)
+        columns = ["ledger_seq"] + fields + ["created_by", "updated_by", "created_at", "updated_at"]
+        payload = [ledger_seq] + [values[key] for key in fields] + [user_id, user_id, ts, ts]
         placeholders = ",".join("?" for _ in columns)
         cursor = conn.execute(f"INSERT INTO bids({', '.join(columns)}) VALUES ({placeholders})", payload)
         bid_id = int(cursor.lastrowid)
@@ -247,8 +258,11 @@ def bids_page(request: Request):
     result = request.query_params.get("result") or None
     data_source = request.query_params.get("data_source") or None
     q = request.query_params.get("q") or None
-    page = int(request.query_params.get("page") or 1)
-    rows, pager = query_bids(conn, year=year, result=result, data_source=data_source, q=q, page=page)
+    page, page_size = web.parse_pagination(request)
+    rows, pager = query_bids(
+        conn, year=year, result=result, data_source=data_source, q=q,
+        page=page, page_size=page_size,
+    )
     items = []
     for row in rows:
         item = dict(row)
@@ -365,8 +379,21 @@ async def bid_import_preview(request: Request):
     except HTTPException as exc:
         message = "只接受 .xlsx 文件" if exc.status_code == 415 else "文件保存失败"
         return web.render(request, "bids/import.html", {"error": message}, status_code=exc.status_code, active="bids")
-    parsed = importer.parse_workbook(str(path))
-    plan = importer.plan_import(conn, parsed, mode)
+    try:
+        parsed = importer.parse_workbook(str(path))
+        plan = importer.plan_import(conn, parsed, mode)
+    except EXCEL_PARSE_ERRORS as exc:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return web.render(
+            request,
+            "bids/import.html",
+            {"error": f"文件无法解析：{exc}", "filename": upload.filename},
+            status_code=400,
+            active="bids",
+        )
     return web.render(
         request,
         "bids/import.html",
@@ -393,8 +420,17 @@ async def bid_import_confirm(request: Request):
     path = config.tmp_dir() / f"{token}.xlsx"
     if not token or not path.exists():
         return web.render(request, "bids/import.html", {"error": "上传已过期，请重新上传"}, status_code=400, active="bids")
-    parsed = importer.parse_workbook(str(path))
-    plan = importer.plan_import(conn, parsed, mode)
+    try:
+        parsed = importer.parse_workbook(str(path))
+        plan = importer.plan_import(conn, parsed, mode)
+    except EXCEL_PARSE_ERRORS as exc:
+        return web.render(
+            request,
+            "bids/import.html",
+            {"error": f"文件无法解析：{exc}"},
+            status_code=400,
+            active="bids",
+        )
     outcome = importer.apply_import(conn, plan, user["id"])
     auth.audit(
         conn,
@@ -440,6 +476,61 @@ def bid_import_errors(request: Request, token: str):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="import-errors-{token}.csv"'},
     )
+
+
+@router.post("/bids/import/confirm/stream")
+async def bid_import_confirm_stream(request: Request):
+    """流式导入：逐行返回 NDJSON 进度事件，供前端进度条实时更新。"""
+    user = auth.require_role("admin", "bidder")(request)
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    token = re.sub(r"[^a-f0-9]", "", form.get("token") or "")
+    mode = form.get("mode") or "upsert"
+    if mode not in ("upsert", "skip"):
+        mode = "upsert"
+    path = config.tmp_dir() / f"{token}.xlsx"
+    if not token or not path.exists():
+        return JSONResponse({"message": "上传已过期，请重新上传"}, status_code=400)
+    try:
+        parsed = importer.parse_workbook(str(path))
+        plan = importer.plan_import(request.state.db, parsed, mode)
+    except EXCEL_PARSE_ERRORS as exc:
+        return JSONResponse({"message": f"文件无法解析：{exc}"}, status_code=400)
+
+    def event_stream():
+        conn = db.connect()
+        final_event = None
+        try:
+            for event in importer.iter_import(conn, plan, user["id"]):
+                if event["type"] == "done":
+                    final_event = event
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+            counts = (final_event or {}).get("counts", {})
+            failures = (final_event or {}).get("failures", [])
+            error_token = None
+            if failures:
+                error_token = secrets.token_hex(8)
+                error_path = config.tmp_dir() / f"errors-{error_token}.csv"
+                lines = ["行号,原因"] + [
+                    f"{item['row']},\"{str(item['reason']).replace(chr(10), ' ')}\""
+                    for item in failures
+                ]
+                error_path.write_text("\n".join(lines), encoding="utf-8-sig")
+            auth.audit(
+                conn, user["id"], "bid_import", "bid", None,
+                json.dumps({"mode": mode, **counts}, ensure_ascii=False),
+            )
+            conn.commit()
+            if error_token:
+                yield json.dumps({"type": "error_csv", "token": error_token}, ensure_ascii=False) + "\n"
+        finally:
+            conn.close()
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")
 
 
 @router.get("/bids/{bid_id}")
@@ -642,6 +733,8 @@ async def api_bid_import(request: Request):
                    json.dumps({"mode": mode, **outcome["counts"]}, ensure_ascii=False))
         conn.commit()
         return {**outcome["counts"], "errors": outcome["failures"]}
+    except EXCEL_PARSE_ERRORS as exc:
+        raise HTTPException(status_code=400, detail=f"文件无法解析：{exc}") from exc
     finally:
         try:
             path.unlink()

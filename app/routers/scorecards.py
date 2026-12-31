@@ -1,17 +1,62 @@
 """评分卡：页面与 JSON 接口（PRD 5.3、6.6）。"""
 from __future__ import annotations
 
+import io
 import json
+import re
+import secrets
+import shutil
+import zipfile
+from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+import openpyxl
+from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from .. import auth, config, db, web
+from .. import auth, config, db, scorecard_importer, web
 
 router = APIRouter()
 
 ELIGIBILITY_VALUES = ["pass", "fail", "clarify", "alternative", "consortium", ""]
+DECISION_VALUES = ["go", "caution", "drop", "pending"]
+DECISION_OPTIONS = [
+    ("go", "建议投标"),
+    ("caution", "谨慎投标"),
+    ("drop", "放弃投标"),
+    ("pending", "待评分"),
+]
+
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+EXCEL_PARSE_ERRORS = (
+    ValueError,
+    OSError,
+    zipfile.BadZipFile,
+    openpyxl.utils.exceptions.InvalidFileException,
+)
+
+
+def _save_temp_upload(upload: UploadFile) -> tuple[Path, str]:
+    token = secrets.token_hex(16)
+    suffix = Path(upload.filename or "").suffix.lower()
+    if suffix != ".xlsx":
+        raise HTTPException(status_code=415, detail="unsupported_type")
+    path = config.tmp_dir() / f"scorecard-{token}.xlsx"
+    config.tmp_dir().mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as handle:
+        shutil.copyfileobj(upload.file, handle)
+    return path, token
+
+
+def _plan_entries(plan: scorecard_importer.ScorecardPlan) -> list[dict]:
+    entries: list[dict] = []
+    for card in plan.creates:
+        entries.append({"action": "create", "card": card})
+    for scorecard_id, card in plan.updates:
+        entries.append({"action": "update", "card": card, "existing_id": scorecard_id})
+    for card in plan.skips:
+        entries.append({"action": "skip", "card": card})
+    return entries
 
 
 def compute_total(items: list[dict]) -> float | None:
@@ -182,7 +227,7 @@ def _save_scorecard(conn, data: dict, items: list[dict], user_id: int, scorecard
 def _form_context(request: Request, conn, scorecard: dict | None, items: list[dict], errors: dict,
                   status_code: int = 200, is_new: bool | None = None):
     bids = conn.execute(
-        "SELECT id, project_name, year FROM bids ORDER BY id DESC LIMIT 200"
+        "SELECT id, ledger_seq, project_name, year FROM bids ORDER BY id DESC LIMIT 200"
     ).fetchall()
     files = conn.execute(
         "SELECT original_name FROM files ORDER BY created_at DESC LIMIT 200"
@@ -215,14 +260,84 @@ def _form_context(request: Request, conn, scorecard: dict | None, items: list[di
 # ---------- 页面 ----------
 @router.get("/scorecards")
 def scorecards_page(request: Request):
-    auth.current_user(request)
+    user = auth.current_user(request)
     conn = request.state.db
-    rows = conn.execute("SELECT * FROM scorecards ORDER BY updated_at DESC, id DESC LIMIT 200").fetchall()
+
+    q = (request.query_params.get("q") or "").strip()
+    eligibility = (request.query_params.get("eligibility") or "").strip()
+    decision = (request.query_params.get("decision") or "").strip()
+    if eligibility not in ELIGIBILITY_VALUES and eligibility != "none":
+        eligibility = ""
+    if decision not in DECISION_VALUES:
+        decision = ""
+
+    where: list[str] = []
+    params: list = []
+    if q:
+        where.append("project_name LIKE ?")
+        params.append(f"%{q}%")
+    if eligibility == "none":
+        where.append("(eligibility_status IS NULL OR eligibility_status = '')")
+    elif eligibility:
+        where.append("eligibility_status = ?")
+        params.append(eligibility)
+    if decision:
+        where.append(
+            """
+            CASE
+                WHEN scored_total IS NULL THEN 'pending'
+                WHEN scored_total >= threshold_go THEN 'go'
+                WHEN scored_total >= threshold_caution THEN 'caution'
+                ELSE 'drop'
+            END = ?
+            """
+        )
+        params.append(decision)
+
+    source_sql = """
+        FROM (
+            SELECT s.*, b.ledger_seq AS bid_ledger_seq,
+                   (
+                       SELECT SUM(si.weight * si.score)
+                         FROM scorecard_items si
+                        WHERE si.scorecard_id = s.id AND si.score IS NOT NULL
+                   ) AS scored_total
+              FROM scorecards s
+              LEFT JOIN bids b ON b.id = s.bid_id
+        ) scorecard_view
+    """
+    clause = (" WHERE " + " AND ".join(where)) if where else ""
+
+    page, page_size = web.parse_pagination(request)
+    total = conn.execute(
+        f"SELECT COUNT(*) AS n {source_sql}{clause}", params
+    ).fetchone()["n"]
+    pager = web.paginate(total, page, page_size)
+    rows = conn.execute(
+        f"""
+        SELECT * {source_sql}{clause}
+         ORDER BY updated_at DESC, id DESC
+         LIMIT ? OFFSET ?
+        """,
+        params + [page_size, (pager["page"] - 1) * page_size],
+    ).fetchall()
     items = [scorecard_dict(conn, row) for row in rows]
+
+    filters = {"q": q, "eligibility": eligibility, "decision": decision}
+    querystring = urlencode({key: value for key, value in filters.items() if value})
     return web.render(
         request,
         "scorecards/list.html",
-        {"items": items, "can_edit": auth.can_edit(auth.current_user(request))},
+        {
+            "items": items,
+            "pager": pager,
+            "filters": filters,
+            "querystring": querystring,
+            "filter_params": filters,
+            "eligibility_labels": config.ELIGIBILITY_LABELS,
+            "decision_options": DECISION_OPTIONS,
+            "can_edit": auth.can_edit(user),
+        },
         active="scorecards",
     )
 
@@ -251,11 +366,189 @@ async def scorecard_new_submit(request: Request):
     return web.redirect(f"/scorecards/{scorecard_id}?msg=已保存")
 
 
+# ---------- Excel 多页签导入 ----------
+@router.get("/scorecards/import")
+def scorecard_import_page(request: Request):
+    auth.require_role("admin", "bidder")(request)
+    return web.render(request, "scorecards/import.html", {"preview": None}, active="scorecards")
+
+
+@router.get("/scorecards/import/template")
+def scorecard_import_template(request: Request):
+    auth.require_role("admin", "bidder")(request)
+    workbook = scorecard_importer.template_workbook()
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    workbook.close()
+    return Response(
+        content=buffer.getvalue(),
+        media_type=XLSX_MIME,
+        headers={"Content-Disposition": 'attachment; filename="scorecard-import-template.xlsx"'},
+    )
+
+
+@router.post("/scorecards/import")
+async def scorecard_import_preview(request: Request):
+    user = auth.require_role("admin", "bidder")(request)
+    conn = request.state.db
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    upload: UploadFile = form.get("file")
+    mode = form.get("mode") or "upsert"
+    if mode not in ("upsert", "skip"):
+        mode = "upsert"
+
+    if upload is None or not getattr(upload, "filename", ""):
+        return web.render(
+            request, "scorecards/import.html",
+            {"error": "请选择 .xlsx 文件", "preview": None},
+            status_code=400, active="scorecards",
+        )
+    try:
+        path, token = _save_temp_upload(upload)
+    except HTTPException as exc:
+        message = "只接受 .xlsx 文件" if exc.status_code == 415 else "文件保存失败"
+        return web.render(
+            request, "scorecards/import.html",
+            {"error": message, "preview": None},
+            status_code=exc.status_code, active="scorecards",
+        )
+
+    try:
+        parsed = scorecard_importer.parse_workbook(str(path))
+        plan = scorecard_importer.plan_import(conn, parsed, mode)
+    except EXCEL_PARSE_ERRORS as exc:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return web.render(
+            request, "scorecards/import.html",
+            {"error": f"文件无法解析：{exc}", "preview": None, "filename": upload.filename},
+            status_code=400, active="scorecards",
+        )
+
+    return web.render(
+        request,
+        "scorecards/import.html",
+        {
+            "preview": plan.summary(),
+            "entries": _plan_entries(plan),
+            "blockers": plan.blockers,
+            "skipped": parsed.skipped,
+            "token": token,
+            "mode": mode,
+            "filename": upload.filename,
+        },
+        active="scorecards",
+    )
+
+
+@router.post("/scorecards/import/confirm")
+async def scorecard_import_confirm(request: Request):
+    user = auth.require_role("admin", "bidder")(request)
+    conn = request.state.db
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    token = re.sub(r"[^a-f0-9]", "", form.get("token") or "")
+    mode = form.get("mode") or "upsert"
+    if mode not in ("upsert", "skip"):
+        mode = "upsert"
+    path = config.tmp_dir() / f"scorecard-{token}.xlsx"
+    if not token or not path.exists():
+        return web.render(
+            request, "scorecards/import.html",
+            {"error": "上传已过期，请重新上传", "preview": None},
+            status_code=400, active="scorecards",
+        )
+
+    try:
+        parsed = scorecard_importer.parse_workbook(str(path))
+        plan = scorecard_importer.plan_import(conn, parsed, mode)
+        outcome = scorecard_importer.apply_import(conn, plan, user["id"])
+    except EXCEL_PARSE_ERRORS as exc:
+        return web.render(
+            request, "scorecards/import.html",
+            {"error": f"文件无法解析：{exc}", "preview": None},
+            status_code=400, active="scorecards",
+        )
+
+    auth.audit(
+        conn, user["id"], "scorecard_import", "scorecard", None,
+        json.dumps({"mode": mode, **outcome["counts"]}, ensure_ascii=False),
+    )
+    conn.commit()
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+    return web.render(
+        request,
+        "scorecards/import.html",
+        {
+            "result": outcome["counts"],
+            "failures": outcome["failures"],
+            "preview": None,
+        },
+        active="scorecards",
+    )
+
+
+@router.post("/scorecards/import/confirm/stream")
+async def scorecard_import_confirm_stream(request: Request):
+    """流式导入评分卡：逐张返回 NDJSON 进度事件。"""
+    user = auth.require_role("admin", "bidder")(request)
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    token = re.sub(r"[^a-f0-9]", "", form.get("token") or "")
+    mode = form.get("mode") or "upsert"
+    if mode not in ("upsert", "skip"):
+        mode = "upsert"
+    path = config.tmp_dir() / f"scorecard-{token}.xlsx"
+    if not token or not path.exists():
+        return JSONResponse({"message": "上传已过期，请重新上传"}, status_code=400)
+
+    try:
+        parsed = scorecard_importer.parse_workbook(str(path))
+        plan = scorecard_importer.plan_import(request.state.db, parsed, mode)
+    except EXCEL_PARSE_ERRORS as exc:
+        return JSONResponse({"message": f"文件无法解析：{exc}"}, status_code=400)
+
+    def event_stream():
+        conn = db.connect()
+        final_event = None
+        try:
+            for event in scorecard_importer.iter_import(conn, plan, user["id"]):
+                if event["type"] == "done":
+                    final_event = event
+                yield json.dumps(event, ensure_ascii=False) + "\n"
+            counts = (final_event or {}).get("counts", {})
+            auth.audit(
+                conn, user["id"], "scorecard_import", "scorecard", None,
+                json.dumps({"mode": mode, **counts}, ensure_ascii=False),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+    return StreamingResponse(event_stream(), media_type="application/x-ndjson")
+
+
 @router.get("/scorecards/{scorecard_id}")
 def scorecard_detail_page(request: Request, scorecard_id: int):
     auth.current_user(request)
     conn = request.state.db
-    row = conn.execute("SELECT * FROM scorecards WHERE id = ?", (scorecard_id,)).fetchone()
+    row = conn.execute(
+        "SELECT s.*, b.ledger_seq AS bid_ledger_seq"
+        "  FROM scorecards s LEFT JOIN bids b ON b.id = s.bid_id"
+        " WHERE s.id = ?",
+        (scorecard_id,),
+    ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="not_found")
     return _form_context(request, conn, dict(row), fetch_items(conn, scorecard_id), {})
@@ -278,6 +571,27 @@ async def scorecard_update_submit(request: Request, scorecard_id: int):
     auth.audit(conn, user["id"], "scorecard_update", "scorecard", scorecard_id, None)
     conn.commit()
     return web.redirect(f"/scorecards/{scorecard_id}?msg=已保存")
+
+
+@router.post("/scorecards/{scorecard_id}/delete")
+async def scorecard_delete_submit(request: Request, scorecard_id: int):
+    user = auth.require_role("admin")(request)
+    conn = request.state.db
+    form = await request.form()
+    auth.check_csrf(request, form.get("csrf_token"))
+    row = conn.execute(
+        "SELECT project_name FROM scorecards WHERE id = ?", (scorecard_id,)
+    ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="not_found")
+    conn.execute("DELETE FROM scorecard_items WHERE scorecard_id = ?", (scorecard_id,))
+    conn.execute("DELETE FROM scorecards WHERE id = ?", (scorecard_id,))
+    auth.audit(
+        conn, user["id"], "scorecard_delete", "scorecard", scorecard_id,
+        json.dumps({"project_name": row["project_name"]}, ensure_ascii=False),
+    )
+    conn.commit()
+    return web.redirect("/scorecards?msg=评分卡已删除")
 
 
 # ---------- JSON 接口 ----------
@@ -342,13 +656,18 @@ def _validate_payload(payload: dict) -> tuple[dict, list[dict], dict[str, str]]:
 def api_scorecards(request: Request):
     auth.current_user(request)
     conn = request.state.db
-    rows = conn.execute("SELECT * FROM scorecards ORDER BY updated_at DESC, id DESC").fetchall()
+    rows = conn.execute(
+        "SELECT s.*, b.ledger_seq AS bid_ledger_seq"
+        "  FROM scorecards s LEFT JOIN bids b ON b.id = s.bid_id"
+        " ORDER BY s.updated_at DESC, s.id DESC"
+    ).fetchall()
     return {
         "items": [
             {
                 "id": row["id"],
                 "project_name": row["project_name"],
                 "bid_id": row["bid_id"],
+                "bid_ledger_seq": row["bid_ledger_seq"],
                 "eligibility_status": row["eligibility_status"],
                 "total": compute_total(fetch_items(conn, row["id"])),
                 "updated_at": row["updated_at"],
@@ -362,7 +681,12 @@ def api_scorecards(request: Request):
 def api_scorecard(request: Request, scorecard_id: int):
     auth.current_user(request)
     conn = request.state.db
-    row = conn.execute("SELECT * FROM scorecards WHERE id = ?", (scorecard_id,)).fetchone()
+    row = conn.execute(
+        "SELECT s.*, b.ledger_seq AS bid_ledger_seq"
+        "  FROM scorecards s LEFT JOIN bids b ON b.id = s.bid_id"
+        " WHERE s.id = ?",
+        (scorecard_id,),
+    ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="not_found")
     return scorecard_dict(conn, row)

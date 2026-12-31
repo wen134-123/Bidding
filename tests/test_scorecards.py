@@ -4,15 +4,16 @@ from __future__ import annotations
 import re
 
 from conftest import login
+from app import db
 
 
-def _form(client, csrf, *, scores=None, weights=None, eligibility="pass"):
+def _form(client, csrf, *, scores=None, weights=None, eligibility="pass", bid_id=""):
     scores = scores or {}
     weights = weights or {1: 20, 2: 20, 3: 20, 4: 20, 5: 10, 6: 10}
     data = {
         "csrf_token": csrf,
         "project_name": "测试标讯",
-        "bid_id": "",
+        "bid_id": bid_id,
         "eligibility_status": eligibility,
         "threshold_go": "7",
         "threshold_caution": "5",
@@ -114,3 +115,37 @@ def test_new_scorecard_validation_error_keeps_create_action(admin):
     assert response.status_code == 200
     assert 'action="/scorecards/new"' in response.text
     assert "合计须为 100%" in response.text
+
+
+def test_linked_ledger_number_matches_bid_list_and_detail(admin):
+    client, csrf = admin
+    created = client.post(
+        "/api/bids",
+        json={
+            "project_name": "编号回显测试项目",
+            "year": 2026,
+            "result": "pending",
+            "price_note": "据实结算",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    bid_id = created.json()["id"]
+
+    conn = db.connect()
+    try:
+        conn.execute("UPDATE bids SET ledger_seq = 48 WHERE id = ?", (bid_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = _form(client, csrf, bid_id=str(bid_id))
+    assert response.status_code == 303, response.text
+
+    list_page = client.get("/scorecards").text
+    assert f'href="/bids/{bid_id}" title="打开关联台账">已关联台账 #48</a>' in list_page
+
+    bid_list = client.get("/bids").text
+    assert "<td class=\"num muted\">#48</td>" in bid_list
+
+    detail = client.get(f"/bids/{bid_id}").text
+    assert "台账编号 #48" in detail

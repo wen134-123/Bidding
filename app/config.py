@@ -48,7 +48,7 @@ PARSED_EXT = {"pdf", "docx"}
 DEFAULT_SETTINGS = {
     "embed_model": EMBED_MODEL,
     "embed_dim": str(EMBED_DIM),
-    "max_upload_mb": "100",
+    "max_upload_mb": "600",
     "chunk_min_chars": "400",
     "chunk_max_chars": "700",
     "evidence_keywords": (
@@ -69,8 +69,8 @@ DEFAULT_SCORECARD_ITEMS = [
 PROCUREMENT_METHODS = [
     "公开招标", "邀请招标", "竞争性磋商", "竞争性谈判", "询比", "询价", "比选", "单一来源", "其他",
 ]
-RESULT_LABELS = {"win": "中标", "lose": "未中标", "void": "废标", "pending": "待定"}
-RESULT_VALUES = {"中标": "win", "未中标": "lose", "废标": "void", "待定": "pending"}
+RESULT_LABELS = {"win": "中标", "lose": "未中标", "void": "废标", "pending": "待定", "abandon": "放弃"}
+RESULT_VALUES = {"中标": "win", "未中标": "lose", "废标": "void", "待定": "pending", "放弃": "abandon"}
 DOC_TYPES = {
     "tender": "招标文件", "bid": "投标文件", "contract": "合同", "certificate": "证书", "other": "其他",
 }

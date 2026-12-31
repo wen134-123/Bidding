@@ -1,15 +1,49 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
+{% from "_list_pager.html" import list_pager %}
 {% block title %}评分卡{% endblock %}
+{% block body_class %}kb-list{% endblock %}
 {% block content %}
 <div class="page-head">
   <div>
     <h1>投标评分卡</h1>
     <p class="page-subtitle">从资质、业绩、人员、方案、客户与报价六个维度评估投标可行性。</p>
   </div>
-  {% if can_edit %}<div class="actions"><a class="btn primary" href="/scorecards/new">{{ icon('plus') }}新建评分卡</a></div>{% endif %}
+  {% if can_edit %}
+  <div class="actions">
+    <a class="btn" href="/scorecards/import">{{ icon('upload') }}导入 Excel</a>
+    <a class="btn primary" href="/scorecards/new">{{ icon('plus') }}新建评分卡</a>
+  </div>
+  {% endif %}
 </div>
 
+<form class="filterbar" method="get" action="/scorecards" id="scorecard-filters">
+  <label>资格判断
+    <select name="eligibility" data-auto-submit>
+      <option value="">全部状态</option>
+      {% for key, label in eligibility_labels.items() %}
+      <option value="{{ 'none' if key == '' else key }}" {{ 'selected' if filters.eligibility == ('none' if key == '' else key) else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>投标建议
+    <select name="decision" data-auto-submit>
+      <option value="">全部建议</option>
+      {% for key, label in decision_options %}
+      <option value="{{ key }}" {{ 'selected' if filters.decision == key else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="filter-search">关键词
+    <input name="q" value="{{ filters.q }}" placeholder="搜索评估项目名称" aria-label="搜索评估项目名称">
+  </label>
+  <div class="filter-actions">
+    <button type="submit" class="btn primary">{{ icon('search', 15) }}筛选</button>
+    <a class="btn ghost" href="/scorecards">重置</a>
+  </div>
+</form>
+
+<div class="list-stage">
 <div class="table-wrap">
   <table class="table">
     <thead>
@@ -19,7 +53,7 @@
     {% for card in items %}
     <tr>
       <td style="min-width:280px;"><a class="project-link" href="/scorecards/{{ card.id }}">{{ card.project_name }}</a>
-        {% if card.bid_id %}<span class="cell-sub">已关联台账 #{{ card.bid_id }}</span>{% endif %}</td>
+        {% if card.bid_id %}<a class="cell-sub" href="/bids/{{ card.bid_id }}" title="打开关联台账">已关联台账 #{{ card.bid_ledger_seq if card.bid_ledger_seq is not none else card.bid_id }}</a>{% endif %}</td>
       <td>
         {% if card.eligibility_status == 'fail' %}<span class="tag tag-void">不满足</span>
         {% elif card.eligibility_status == 'pass' %}<span class="tag tag-win">通过</span>
@@ -29,15 +63,36 @@
       <td class="num"><strong style="font-size:15px;font-variant-numeric:tabular-nums;">{{ '%.2f'|format(card.total) if card.total is not none else '—' }}</strong><span class="muted"> / 10</span></td>
       <td><span class="tag decision-{{ card.decision }}">{{ card.decision }}</span></td>
       <td class="muted nowrap">{{ card.updated_at|dt }}</td>
-      <td class="actions-col"><a class="icon-button subtle" href="/scorecards/{{ card.id }}" aria-label="查看 {{ card.project_name }}">{{ icon('chevron-right', 16) }}</a></td>
+      <td class="actions-col">
+        <div class="row-actions">
+          {% if user and user.role == 'admin' %}
+          <form method="post" action="/scorecards/{{ card.id }}/delete" class="inline"
+                data-confirm
+                data-confirm-title="删除评分卡"
+                data-confirm-message="确认删除评分卡“{{ card.project_name }}”？全部评分项会一并删除，操作不可恢复。"
+                data-confirm-ok="确认删除">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="icon-button subtle danger" title="删除评分卡"
+                    aria-label="删除评分卡 {{ card.project_name }}">{{ icon('trash', 15) }}</button>
+          </form>
+          {% endif %}
+        </div>
+      </td>
     </tr>
     {% else %}
     <tr><td colspan="6" class="empty-inline">
+      {% if filters.q or filters.eligibility or filters.decision %}
+      <div style="margin-bottom:6px;">没有符合条件的评分卡</div>
+      <a href="/scorecards">清空筛选条件</a>
+      {% else %}
       <div style="margin-bottom:6px;">还没有评分卡</div>
-      {% if can_edit %}<a href="/scorecards/new">创建第一张评分卡</a>{% endif %}
+      {% if can_edit %}<a href="/scorecards/new">手动创建</a> 或 <a href="/scorecards/import">从 Excel 导入</a>{% endif %}
+      {% endif %}
     </td></tr>
     {% endfor %}
     </tbody>
   </table>
+</div>
+{{ list_pager(pager, '/scorecards', querystring, filter_params, '张') }}
 </div>
 {% endblock %}

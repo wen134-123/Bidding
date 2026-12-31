@@ -1,30 +1,39 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
 {% block title %}{{ file.original_name }}{% endblock %}
+{% block body_class %}kb-detail{% endblock %}
 {% block content %}
 <div class="page-head">
-  <div>
-    <h1 class="file-title" title="{{ file.original_name }}">{{ file.original_name }}</h1>
-    <div class="meta" style="margin-bottom:0;">
-      <span>{{ DOC_TYPES.get(file.doc_type, file.doc_type) }}</span>
-      <span class="dot-separator">·</span><span>{{ file.size_bytes|filesize }}</span>
-      <span class="dot-separator">·</span><span>{{ file.uploaded_by_name }}</span>
-      <span class="dot-separator">·</span><span>{{ file.created_at|dt }}</span>
+  <div class="head-title">
+    <a class="head-back" href="/files" data-smart-back title="返回文件库" aria-label="返回文件库">{{ icon('arrow-left', 20) }}</a>
+    <div>
+      <h1 class="file-title" title="{{ file.original_name }}">{{ file.original_name }}</h1>
+      <div class="meta" style="margin-bottom:0;">
+        <span>{{ DOC_TYPES.get(file.doc_type, file.doc_type) }}</span>
+        <span class="dot-separator">·</span><span>{{ file.size_bytes|filesize }}</span>
+        <span class="dot-separator">·</span><span>{{ file.uploaded_by_name }}</span>
+        <span class="dot-separator">·</span><span>{{ file.created_at|dt }}</span>
+      </div>
     </div>
   </div>
   <div class="actions">
-    <a class="btn" href="/files">{{ icon('arrow-left') }}返回文件库</a>
     <a class="btn" href="/files/{{ file.id }}/raw">{{ icon('download') }}下载原件</a>
-    {% if can_reprocess and file.status in ('uploaded', 'queued', 'parsing', 'chunking', 'embedding', 'failed') %}
+    {% if can_reprocess %}
     <form method="post" action="/files/{{ file.id }}/reprocess" class="inline"
-          onsubmit="return confirm('重新处理会删除已有片段与向量，确认继续？');">
+          data-confirm
+          data-confirm-title="重新处理文件"
+          data-confirm-message="将清除该文件已生成的片段、索引和向量，并重新加入解析队列；原始文件保留。是否继续？"
+          data-confirm-ok="重新处理">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn" type="submit">{{ icon('refresh') }}重新处理</button>
     </form>
     {% endif %}
     {% if can_delete %}
     <form method="post" action="/files/{{ file.id }}/delete" class="inline"
-          onsubmit="return confirm('确认删除该文件？片段与向量会一起删除。');">
+          data-confirm
+          data-confirm-title="删除文件"
+          data-confirm-message="确认删除“{{ file.original_name }}”？原文件、解析片段与向量会一起永久删除。"
+          data-confirm-ok="确认删除">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <button class="btn danger" type="submit">{{ icon('trash') }}删除</button>
     </form>
@@ -39,9 +48,9 @@
   </div>
   <dl class="file-meta-grid">
     <div><dt>处理进度</dt><dd id="detail-progress">
-      {% if file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
-      {% elif file.chunks_total %}索引 {{ file.chunks_indexed or 0 }}/{{ file.chunks_total }} 片段
-      {% elif file.status == 'indexed' %}处理完成
+      {% if file.status == 'indexed' %}索引完成
+      {% elif file.pages_total %}解析 {{ file.pages_done or 0 }}/{{ file.pages_total }} 页
+      {% elif (file.chunks_total or 0) - (file.chunks_evidence or 0) > 0 %}索引 {{ file.chunks_indexed or 0 }}/{{ (file.chunks_total or 0) - (file.chunks_evidence or 0) }} 片段
       {% else %}—{% endif %}
     </dd></div>
     <div><dt>写法片段</dt><dd>{{ file.chunks_indexed or 0 }}</dd></div>

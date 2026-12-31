@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "icons.html" import icon %}
 {% block title %}{{ '新建台账' if is_new else bid.project_name }}{% endblock %}
+{% block body_class %}kb-detail{% endblock %}
 
 {% macro text_field(name, label, value, required=False, hint='', type='text', list_id=None, wide=False, inputmode=None, placeholder='') %}
 <div class="field {{ 'wide' if wide else '' }} {{ 'has-error' if errors.get(name) else '' }}">
@@ -29,18 +30,33 @@
 
 {% block content %}
 <div class="page-head">
-  <div>
-    <h1>{{ '新建投标台账' if is_new else bid.project_name }}</h1>
-    {% if not is_new %}<p class="page-subtitle">投标决策记录与复盘</p>{% endif %}
+  <div class="head-title">
+    <a class="head-back" href="/bids" data-smart-back title="返回台账列表" aria-label="返回台账列表">{{ icon('arrow-left', 20) }}</a>
+    <div>
+      <h1>{{ '新建投标台账' if is_new else bid.project_name }}</h1>
+      {% if not is_new %}<p class="page-subtitle">投标决策记录与复盘</p>{% endif %}
+    </div>
   </div>
   <div class="actions">
-    <a class="btn" href="{{ '/bids' if is_new else '/bids/' ~ bid.id }}#">{{ icon('arrow-left') }}返回</a>
+    {% if can_edit %}<span class="head-save-hint" id="save-status">{{ icon('check', 14) }}填写完成后保存</span>{% endif %}
+    {% if not is_new and user.role == 'admin' %}
+    <form method="post" action="/bids/{{ bid.id }}/delete" class="inline"
+          data-confirm
+          data-confirm-title="删除投标台账"
+          data-confirm-message="确认删除这条台账？对手报价等关联记录会一并删除，操作不可恢复。"
+          data-confirm-ok="确认删除">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn danger">{{ icon('trash', 14) }}删除</button>
+    </form>
+    {% endif %}
     {% if can_edit %}<button type="submit" form="bid-form" class="btn primary">{{ icon('check') }}保存台账</button>{% endif %}
   </div>
 </div>
 
 {% if not is_new %}
 <div class="meta">
+  <span>台账编号 #{{ bid.ledger_seq if bid.ledger_seq is not none else bid.id }}</span>
+  <span class="dot-separator">·</span>
   <span>最后更新 {{ bid.updated_at|dt or '—' }}</span>
   {% if updated_by_name %}<span class="dot-separator">·</span><span>{{ updated_by_name }}</span>{% endif %}
   {% if bid.notice_url %}<span class="dot-separator">·</span><a href="{{ bid.notice_url }}" target="_blank" rel="noreferrer">查看公示{{ icon('external', 11) }}</a>{% endif %}
@@ -54,14 +70,8 @@
 <div class="flash error" role="alert">{{ icon('alert', 17) }}<span>部分字段需要检查，请根据字段下方提示修正后再保存。</span></div>
 {% endif %}
 
-<nav class="section-nav" aria-label="台账分组导航">
-  <a href="#section-basic">基本信息</a>
-  <a href="#section-requirements">规模与要求</a>
-  <a href="#section-pricing">报价与得分</a>
-  <a href="#section-result">结果与复盘</a>
-  <a href="#section-files">关联文件</a>
-</nav>
-
+<div class="detail-shell">
+<div class="detail-main">
 <form method="post" action="{{ '/bids/new' if is_new else '/bids/' ~ bid.id }}" id="bid-form"
       class="bid-form" data-unsaved data-shortcut-save>
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -204,25 +214,17 @@
     </div>
   </section>
 
-  {% if can_edit %}
-  <div class="form-actions save-bar">
-    <span class="save-hint" id="save-status">{{ icon('check', 14) }}填写完成后保存</span>
-    <a class="btn" href="/bids">取消</a>
-    <button type="submit" class="btn primary">{{ icon('check') }}保存台账</button>
-  </div>
-  {% endif %}
 </form>
+</div><!-- /.detail-main -->
 
-{% if not is_new and user.role == 'admin' %}
-<div class="danger-zone">
-  <div><strong>删除这条台账</strong><div class="hint">对手报价子表会一并删除，操作不可恢复。</div></div>
-  <form method="post" action="/bids/{{ bid.id }}/delete" class="inline"
-        onsubmit="return confirm('确认删除这条台账？对手记录会一起删除，操作不可恢复。');">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit" class="btn danger">{{ icon('trash', 14) }}删除台账</button>
-  </form>
-</div>
-{% endif %}
+<aside class="detail-rail" aria-label="台账分区导航">
+  <a href="#section-basic">基本信息</a>
+  <a href="#section-requirements">规模与要求</a>
+  <a href="#section-pricing">报价与得分</a>
+  <a href="#section-result">结果与复盘</a>
+  <a href="#section-files">关联文件</a>
+</aside>
+</div><!-- /.detail-shell -->
 
 <script>
 (function () {
