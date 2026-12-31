@@ -58,6 +58,7 @@
     <a href="/scorecards" class="{{ 'active' if active == 'scorecards' else '' }}"><svg class="icon" width="16" height="16"><use href="#icon-clipboard"></use></svg>评分卡</a>
     <a href="/files" class="{{ 'active' if active == 'files' else '' }}"><svg class="icon" width="16" height="16"><use href="#icon-files"></use></svg>文件</a>
     <a href="/search" class="{{ 'active' if active == 'search' else '' }}"><svg class="icon" width="16" height="16"><use href="#icon-search"></use></svg>检索</a>
+    {% if user %}<a href="/kb/persons" class="{{ 'active' if active == 'kb' else '' }}"><svg class="icon" width="16" height="16"><use href="#icon-database"></use></svg>资料库</a>{% endif %}
     {% if user.role == 'admin' %}
     <a href="/admin/users" class="{{ 'active' if active == 'admin' else '' }}"><svg class="icon" width="16" height="16"><use href="#icon-settings"></use></svg>管理</a>
     {% endif %}

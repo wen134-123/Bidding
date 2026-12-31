@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
 from pathlib import Path
 from urllib.parse import urlencode
@@ -9,10 +10,22 @@ from urllib.parse import urlencode
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 
-from .. import auth, config, db, web
+from .. import auth, config, db, file_guard, matrix_export, web
 from ..processing import worker
 
 router = APIRouter()
+
+
+@router.get("/api/file-archives/{filename}")
+def download_requirements_archive(request: Request, filename: str):
+    auth.current_user(request)
+    if not re.fullmatch(r"requirements-\d+-[a-f0-9]{16}\.xlsx", filename):
+        raise HTTPException(status_code=404, detail="not_found")
+    path = config.data_dir() / "archives" / filename
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="not_found")
+    return FileResponse(path, filename=filename,
+                        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 NON_TERMINAL = {"uploaded", "queued", "parsing", "chunking", "embedding"}
 
@@ -45,6 +58,8 @@ def _can_reprocess(user: dict, row) -> bool:
 
 def _delete_file(conn, row) -> None:
     file_id = row["id"]
+    archive = matrix_export.archive_requirements(conn, file_id)
+    file_guard.snapshot_components(conn, file_id, deleted=True)
     # 处理任务与业务预留表引用先清理，避免外键阻止删除；
     # persons/performances 是业务记录，仅解除文件指针，不删除业务数据。
     conn.execute("DELETE FROM jobs WHERE file_id = ?", (file_id,))
@@ -70,9 +85,11 @@ def _delete_file(conn, row) -> None:
         path.unlink()
     except OSError:
         pass
+    return archive
 
 
 def _reprocess(conn, row) -> int:
+    file_guard.snapshot_components(conn, row["id"], deleted=False)
     worker.purge_file_chunks(conn, row["id"])
     ts = db.now_iso()
     conn.execute(
@@ -206,6 +223,9 @@ async def file_reprocess_page(request: Request, file_id: int):
     row = _get_file(conn, file_id)
     if not _can_reprocess(user, row):
         raise HTTPException(status_code=403, detail="forbidden")
+    impact = file_guard.reference_impact(conn, file_id)
+    if impact["has_references"] and form.get("confirm") != "1":
+        raise HTTPException(status_code=409, detail={"code": "referenced", "impact": impact})
     _reprocess(conn, row)
     auth.audit(conn, user["id"], "file_reprocess", "file", file_id, None)
     conn.commit()
@@ -221,11 +241,15 @@ async def file_delete_page(request: Request, file_id: int):
     row = _get_file(conn, file_id)
     if not _can_delete(user, row):
         raise HTTPException(status_code=403, detail="forbidden")
-    _delete_file(conn, row)
+    impact = file_guard.reference_impact(conn, file_id)
+    if impact["has_references"] and form.get("confirm") != "1":
+        raise HTTPException(status_code=409, detail={"code": "referenced", "impact": impact})
+    archive = _delete_file(conn, row)
     auth.audit(conn, user["id"], "file_delete", "file", file_id,
                f'{{"name": "{row["original_name"]}"}}')
     conn.commit()
-    return web.redirect("/files?msg=已永久删除")
+    message = "已永久删除，要求矩阵已归档" if archive else "已永久删除"
+    return web.redirect("/files?msg=" + message)
 
 
 @router.post("/files/purge-pending")
@@ -441,6 +465,9 @@ def api_file_reprocess(request: Request, file_id: int):
     row = _get_file(conn, file_id)
     if not _can_reprocess(user, row):
         raise HTTPException(status_code=403, detail="forbidden")
+    impact = file_guard.reference_impact(conn, file_id)
+    if impact["has_references"] and request.query_params.get("confirm") != "1":
+        raise HTTPException(status_code=409, detail={"code": "referenced", "impact": impact})
     job_id = _reprocess(conn, row)
     auth.audit(conn, user["id"], "file_reprocess", "file", file_id, None)
     conn.commit()
@@ -455,7 +482,11 @@ def api_file_delete(request: Request, file_id: int):
     row = _get_file(conn, file_id)
     if not _can_delete(user, row):
         raise HTTPException(status_code=403, detail="forbidden")
-    _delete_file(conn, row)
+    impact = file_guard.reference_impact(conn, file_id)
+    if impact["has_references"] and request.query_params.get("confirm") != "1":
+        raise HTTPException(status_code=409, detail={"code": "referenced", "impact": impact})
+    archive = _delete_file(conn, row)
     auth.audit(conn, user["id"], "file_delete", "file", file_id, None)
     conn.commit()
-    return {"ok": True}
+    return {"ok": True, "archive": archive,
+            "archive_url": f"/api/file-archives/{archive}" if archive else None}

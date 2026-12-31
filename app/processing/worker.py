@@ -6,7 +6,7 @@ import shutil
 import threading
 from pathlib import Path
 
-from .. import config, db
+from .. import config, db, file_guard
 from . import chunker, classifier, embedder, images, ocr, parser_docx, parser_pdf
 
 log = logging.getLogger("kb.worker")
@@ -355,6 +355,7 @@ def process_file(conn, file_id: int) -> None:
                 file_id,
             ),
         )
+        file_guard.reconnect_components(conn, file_id)
         conn.commit()
     except Exception:
         conn.rollback()

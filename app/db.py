@@ -143,6 +143,61 @@ def _ensure_bid_ledger_seq(conn: sqlite3.Connection) -> None:
         next_sequence += 1
 
 
+def _ensure_v2_columns(conn: sqlite3.Connection) -> None:
+    """为第一版数据库补齐第二版新增列；每条 ALTER 均可重复执行。"""
+    additions = {
+        "bids": {
+            "planned_end_date": "TEXT",
+            "actual_months": "REAL",
+            "actual_labor_cost": "REAL",
+        },
+        "bid_competitors": {
+            "source": "TEXT NOT NULL DEFAULT 'manual'",
+        },
+        "scorecards": {
+            "source": "TEXT NOT NULL DEFAULT 'manual'",
+        },
+        "components": {
+            "source_deleted_at": "TEXT",
+            "source_snapshot": "TEXT",
+            "source_file_id": "INTEGER REFERENCES files(id)",
+            "source_content_hash": "TEXT",
+        },
+    }
+    for table, columns in additions.items():
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+        ).fetchone()
+        if not exists:
+            continue
+        present = {row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')}
+        for name, declaration in columns.items():
+            if name not in present:
+                conn.execute(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {declaration}')
+
+
+def _migrate_component_rejected_status(conn: sqlite3.Connection, schema_sql: str) -> None:
+    """把 components.audit_status 的 CHECK 扩展为允许 rejected。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='components'"
+    ).fetchone()
+    if row is None or "rejected" in (row["sql"] or ""):
+        return
+
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA legacy_alter_table=ON")
+    try:
+        _rebuild_table(conn, schema_sql, "components")
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA legacy_alter_table=OFF")
+        conn.execute("PRAGMA foreign_keys=ON")
+
+
 def _repair_rewritten_bids_foreign_keys(conn: sqlite3.Connection, schema_sql: str) -> None:
     """修复早期迁移缺陷：子表外键被 RENAME 改写成 bids_old（该临时表已删除）。
 
@@ -199,8 +254,10 @@ def init_db(conn: sqlite3.Connection | None = None) -> None:
         sql = SCHEMA_PATH.read_text(encoding="utf-8").replace("{{EMBED_DIM}}", str(config.EMBED_DIM))
         # 必须先补列再执行 schema：旧库尚没有 ledger_seq 时，后续唯一索引才能创建。
         _ensure_bid_ledger_seq(conn)
+        _ensure_v2_columns(conn)
         conn.executescript(sql)
         _migrate_bids_abandon_result(conn, sql)
+        _migrate_component_rejected_status(conn, sql)
         _repair_rewritten_bids_foreign_keys(conn, sql)
         _ensure_bid_ledger_seq(conn)
         for key, value in config.DEFAULT_SETTINGS.items():

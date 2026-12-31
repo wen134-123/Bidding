@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% from "_list_pager.html" import list_pager %}
+{% block title %}{{ entity.title }}{% endblock %}
+{% block body_class %}kb-list{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="head-title">
+    <div>
+      <h1>{{ entity.title }}</h1>
+      <p class="page-subtitle">受控资料、证据位置与审核状态统一维护</p>
+    </div>
+  </div>
+  <div class="actions">
+    {% if can_edit %}
+    <a class="btn" href="/api/{{ entity_key }}/export.xlsx">{{ icon('download', 15) }}导出 Excel</a>
+    <a class="btn primary" href="/kb/{{ entity_key }}/new">{{ icon('plus', 15) }}新增记录</a>
+    {% endif %}
+  </div>
+</div>
+
+<form class="filterbar" method="get" action="/kb/{{ entity_key }}">
+  <label class="filter-search">关键词
+    <input name="q" value="{{ q }}" placeholder="搜索名称、编号、项目或摘要">
+  </label>
+  {% if status_options %}
+  <label>审核状态
+    <select name="status">
+      <option value="">全部状态</option>
+      {% for value, label in status_options %}
+      <option value="{{ value }}" {{ 'selected' if status == value else '' }}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endif %}
+  <div class="filter-actions">
+    <button class="btn primary" type="submit">{{ icon('search', 15) }}筛选</button>
+    <a class="btn ghost" href="/kb/{{ entity_key }}">重置</a>
+  </div>
+</form>
+
+<section class="card">
+  <div class="table-wrap">
+    <table class="table kb-table">
+      <thead>
+      <tr>
+        {% for column in columns %}<th>{{ column.label }}</th>{% endfor %}
+        {% if can_edit %}<th class="actions-col">操作</th>{% endif %}
+      </tr>
+      </thead>
+      <tbody>
+      {% for row in rows %}
+      <tr>
+        {% for column in columns %}
+        <td class="{{ 'num' if column.kind == 'number' else '' }}">
+          {% if column.name == 'audit_status' %}
+          <span class="tag component-status-{{ row.get(column.name) }}">{{ row.display[column.name] }}</span>
+          {% elif loop.first %}
+          <a class="row-title" href="/kb/{{ entity_key }}/{{ row.id }}/edit">{{ row.display[column.name] or ('记录 #' ~ row.id) }}</a>
+          {% else %}
+          <span title="{{ row.display[column.name] }}">{{ row.display[column.name] or '—' }}</span>
+          {% endif %}
+        </td>
+        {% endfor %}
+        {% if can_edit %}
+        <td class="row-actions">
+          <a class="icon-button subtle" href="/kb/{{ entity_key }}/{{ row.id }}/edit" title="编辑" aria-label="编辑">{{ icon('file', 15) }}</a>
+          <form method="post" action="/kb/{{ entity_key }}/{{ row.id }}/delete" class="inline"
+                data-confirm data-confirm-title="删除记录"
+                data-confirm-message="确认删除这条记录？已有得分历史的组件不能删除。"
+                data-confirm-ok="确认删除">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="icon-button subtle danger-text" type="submit" title="删除" aria-label="删除">{{ icon('trash', 15) }}</button>
+          </form>
+        </td>
+        {% endif %}
+      </tr>
+      {% else %}
+      <tr><td colspan="{{ columns|length + 1 }}" class="empty-inline">暂无记录，可新增或从 Excel 导入。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {{ list_pager(pager, '/kb/' ~ entity_key, ('q=' ~ q if q else '') ~ ('&status=' ~ status if status else ''), {'q': q, 'status': status}, '条') }}
+</section>
+{% endblock %}

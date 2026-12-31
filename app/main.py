@@ -20,7 +20,7 @@ from starlette.templating import Jinja2Templates
 from . import auth, config, db, web
 from .processing import worker
 from .routers import auth as auth_api
-from .routers import bids, files, pages, scorecards, search, users
+from .routers import bids, files, kb, pages, scorecards, search, users
 
 log = logging.getLogger("kb")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -175,8 +175,9 @@ def create_app() -> FastAPI:
     app.add_middleware(SessionMiddleware)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    # kb 路由含 /api/{entity_key} 通配路径，必须最后注册，否则会吞掉 /api/users、/api/audit 等具体路径
     for router in (pages.router, auth_api.router, bids.router, scorecards.router,
-                   files.router, search.router, users.router):
+                   files.router, search.router, users.router, kb.router):
         app.include_router(router)
 
     @app.exception_handler(StarletteHTTPException)
@@ -199,6 +200,9 @@ def create_app() -> FastAPI:
         if error_code not in {
             "unauthenticated", "forbidden", "csrf_invalid", "not_found", "file_too_large",
             "unsupported_type", "validation_failed", "duplicate", "embed_unavailable",
+            "not_found", "has_scores", "score_conflict", "referenced", "primary_exists",
+            "task_active", "draft_locked", "draft_not_approved", "unconfirmed_requirements",
+            "missing_source", "conflict_unresolved", "generate_unavailable",
         }:
             error_code = STATUS_CODES.get(exc.status_code, (error_code, message))[0]
         if error_code in ("unauthenticated", "forbidden", "not_found", "file_too_large",
@@ -208,11 +212,19 @@ def create_app() -> FastAPI:
                                     "validation_failed": 422}[error_code]][1]
         if error_code == "csrf_invalid":
             message = "CSRF 令牌缺失或不匹配，请刷新页面后重试"
+        elif isinstance(detail, dict) and detail.get("message"):
+            message = detail["message"]
 
         if request.url.path.startswith("/api"):
+            error = {"code": error_code, "fields": fields}
+            if isinstance(detail, dict):
+                if detail.get("impact") is not None:
+                    error["impact"] = detail["impact"]
+                if detail.get("message"):
+                    error["message"] = detail["message"]
             return JSONResponse(
                 status_code=exc.status_code,
-                content={"error": {"code": error_code, "fields": fields}},
+                content={"error": error},
                 headers=getattr(exc, "headers", None),
             )
         if exc.status_code == 401:

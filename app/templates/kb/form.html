@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "icons.html" import icon %}
+{% block title %}{{ '编辑' if row.id else '新增' }}{{ entity.title }}{% endblock %}
+{% block body_class %}kb-detail{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div class="head-title">
+    <a class="head-back" href="/kb/{{ entity_key }}" title="返回列表" aria-label="返回列表">{{ icon('arrow-left', 20) }}</a>
+    <div>
+      <h1>{{ '编辑记录' if row.id else '新增记录' }}</h1>
+      <p class="page-subtitle">{{ entity.title }}</p>
+    </div>
+  </div>
+  <div class="actions">
+    {% if can_edit and row.id %}
+    <form method="post" action="/kb/{{ entity_key }}/{{ row.id }}/delete" class="inline"
+          data-confirm data-confirm-title="删除记录" data-confirm-message="确认删除这条记录？"
+          data-confirm-ok="确认删除">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn danger" type="submit">{{ icon('trash', 14) }}删除</button>
+    </form>
+    {% endif %}
+    {% if can_edit %}<button class="btn primary" type="submit" form="kb-form">{{ icon('check', 15) }}保存</button>{% endif %}
+  </div>
+</div>
+
+{% if errors %}
+<div class="flash error"><span>部分字段需要检查，请修正后再保存。</span></div>
+{% endif %}
+{% if row.source_snapshot %}
+<div class="flash error"><span>原来源文件已删除或正在重索引：{{ row.source_snapshot }}</span></div>
+{% endif %}
+
+<form method="post" action="{{ '/kb/' ~ entity_key ~ '/' ~ row.id ~ '/edit' if row.id else '/kb/' ~ entity_key ~ '/new' }}"
+      id="kb-form" class="card kb-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="form-grid">
+    {% for field in entity.fields %}
+    <div class="field {{ 'wide' if field.wide or field.kind == 'textarea' else '' }} {{ 'has-error' if errors.get(field.name) else '' }}">
+      <label for="{{ field.name }}">{{ field.label }}{% if field.required %}<span class="req">*</span>{% endif %}</label>
+      {% if field.kind == 'textarea' %}
+      <textarea id="{{ field.name }}" name="{{ field.name }}" rows="4" {% if not can_edit or field.readonly %}disabled{% endif %}>{{ row.get(field.name) or '' }}</textarea>
+      {% elif field.kind == 'select' %}
+      <select id="{{ field.name }}" name="{{ field.name }}" {% if not can_edit or field.readonly %}disabled{% endif %}>
+        {% if not field.required %}<option value="">未填写</option>{% endif %}
+        {% for value, label in field.options %}
+        <option value="{{ value }}" {{ 'selected' if row.get(field.name) == value or row.get(field.name) == value|string else '' }}>{{ label }}</option>
+        {% endfor %}
+      </select>
+      {% elif field.kind == 'file' %}
+      <select id="{{ field.name }}" name="{{ field.name }}" {% if not can_edit %}disabled{% endif %}>
+        <option value="">未关联文件</option>
+        {% for file in file_options %}
+        <option value="{{ file.id }}" {{ 'selected' if row.get(field.name) == file.id else '' }}>{{ file.name }}</option>
+        {% endfor %}
+      </select>
+      {% elif field.kind == 'bid' %}
+      <select id="{{ field.name }}" name="{{ field.name }}" {% if not can_edit %}disabled{% endif %}>
+        <option value="">未关联台账</option>
+        {% for bid in bid_options %}
+        <option value="{{ bid.id }}" {{ 'selected' if row.get(field.name) == bid.id else '' }}>{{ bid.name }}</option>
+        {% endfor %}
+      </select>
+      {% else %}
+      <input id="{{ field.name }}" name="{{ field.name }}"
+             type="{{ 'number' if field.kind in ('number', 'integer') else ('date' if field.kind == 'date' else 'text') }}"
+             step="any" value="{{ row.get(field.name) if row.get(field.name) is not none else '' }}"
+             placeholder="{{ field.placeholder or '' }}" {% if not can_edit or field.readonly %}disabled{% endif %}>
+      {% endif %}
+      {% if errors.get(field.name) %}<div class="field-error">{{ errors[field.name] }}</div>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</form>
+
+{% if entity_key == 'components' and row.id and can_edit %}
+<section class="card review-actions">
+  <div>
+    <h2>组件审核</h2>
+    <p class="muted">只有审核通过的组件会进入写标检索；退回后可修改并重新提交。</p>
+  </div>
+  <div class="actions">
+    <form method="post" action="/kb/components/{{ row.id }}/review">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="reject">
+      <button class="btn" type="submit">退回</button>
+    </form>
+    <form method="post" action="/kb/components/{{ row.id }}/review">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="retire">
+      <button class="btn" type="submit">淘汰</button>
+    </form>
+    <form method="post" action="/kb/components/{{ row.id }}/review">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="action" value="approve">
+      <button class="btn primary" type="submit">{{ icon('check', 15) }}审核通过</button>
+    </form>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

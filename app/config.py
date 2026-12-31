@@ -34,6 +34,8 @@ KB_PORT = _int("KB_PORT", 8000)
 KB_DATA_DIR = Path(os.environ.get("KB_DATA_DIR", str(BASE_DIR / "data"))).expanduser()
 
 OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
+GEN_API_BASE = os.environ.get("GEN_API_BASE", OLLAMA_URL)
+GEN_MODEL = os.environ.get("GEN_MODEL", "qwen3:8b")
 EMBED_MODEL = os.environ.get("EMBED_MODEL", "bge-m3")
 EMBED_DIM = _int("EMBED_DIM", 1024)
 
@@ -54,6 +56,14 @@ DEFAULT_SETTINGS = {
     "evidence_keywords": (
         "资格,资质,证照,证书,营业执照,财务报告,审计报告,报价表,开标一览表,法定代表,身份证明,社保"
     ),
+    "gen_model": GEN_MODEL,
+    "gen_api_base": GEN_API_BASE,
+    "gen_timeout_sec": "300",
+    "default_margin": "0.35",
+    "req_extract_confidence": "0.6",
+    "component_type_dict": "流程,方法论,承诺,案例,清单",
+    "company_name": "中税标准税务师事务所有限公司",
+    "company_aliases": "中税标准",
 }
 
 # 评分卡六个固定维度（与台账模板「评分卡」工作表一致）
@@ -78,6 +88,34 @@ ELIGIBILITY_LABELS = {
     "pass": "通过", "fail": "不满足", "clarify": "待澄清",
     "alternative": "可替代", "consortium": "可联合体", "": "未判断",
 }
+REQUIREMENT_STATUS_LABELS = {
+    "pending": "待确认",
+    "satisfied": "已满足",
+    "clarify": "待澄清",
+    "alternative": "可替代",
+    "consortium": "可联合体",
+    "unmet": "不满足",
+}
+REQUIREMENT_TYPE_LABELS = {
+    "qualification": "资格",
+    "scoring": "评分",
+    "deliverable": "交付",
+    "other": "其他",
+}
+COMPONENT_STATUS_LABELS = {
+    "pending": "待审核",
+    "approved": "已通过",
+    "rejected": "已退回",
+    "retired": "已淘汰",
+}
+LINK_TYPE_LABELS = {
+    "tender": "招标文件",
+    "bid": "投标文件",
+    "clarification": "澄清文件",
+    "contract": "合同/验收",
+    "other": "其他",
+}
+SCORECARD_DIMENSIONS = [item[0] for item in DEFAULT_SCORECARD_ITEMS]
 STATUS_LABELS = {
     "uploaded": "待处理", "queued": "排队中", "parsing": "解析中", "chunking": "切分中",
     "embedding": "向量化中", "indexed": "已索引", "needs_ocr": "待识别", "failed": "失败",
